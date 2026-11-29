@@ -1,7 +1,6 @@
 import { AttendanceRecord, WorkingRouteCategory } from '../types';
 import { StorageService, STORAGE_KEYS } from './storageService';
 import { SyncService } from './sync/syncService';
-import { BackgroundTelemetryManager } from './location/backgroundTelemetry';
 import { AuthService } from './authService';
 import { RouteService } from './routeService';
 import { SupabaseDbService } from './supabase/supabaseDbService';
@@ -150,6 +149,7 @@ export class AttendanceService {
     }
 
     // Start background telemetry
+    const { BackgroundTelemetryManager } = require('./location/backgroundTelemetry');
     await BackgroundTelemetryManager.startTracking();
 
     // Enqueue in cloud sync queue with idempotency
@@ -182,6 +182,7 @@ export class AttendanceService {
     }
 
     await StorageService.setItem(STORAGE_KEYS.ATTENDANCE_LOCAL, records);
+    const { BackgroundTelemetryManager } = require('./location/backgroundTelemetry');
     await BackgroundTelemetryManager.stopTracking();
   }
 }

@@ -127,8 +127,8 @@ export class LocationService {
         const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs));
         loc = await Promise.race([getPrimaryPos, timeoutPromise]);
 
-        // Fallback to Balanced if High accuracy timed out
-        if ((!loc || !loc.coords) && useHighAccuracy) {
+        // Fallback to Balanced only when forceFresh is NOT requested
+        if ((!loc || !loc.coords) && useHighAccuracy && !forceFresh) {
           const getBalancedPos = Location.getCurrentPositionAsync({
             accuracy: Location.Accuracy.Balanced,
           }).catch(() => null);

@@ -18,7 +18,6 @@ import { colors, typography, spacing, radius, shadows } from '../../constants/th
 import { DoctorService } from '../../services/doctorService';
 import { SupabaseDbService } from '../../services/supabase/supabaseDbService';
 import { RouteService } from '../../services/routeService';
-import { LocationService } from '../../services/location/locationService';
 import { PdfReportService } from '../../services/pdfReportService';
 import { AuthService } from '../../services/authService';
 import { DivisionService, DivisionType, DIVISIONS } from '../../services/divisionService';
@@ -114,6 +113,7 @@ export const DoctorListScreen: React.FC<DoctorListScreenProps> = ({
   };
 
   const handleAutoDetectArea = async () => {
+    const { LocationService } = require('../../services/location/locationService');
     setGpsLoading(true);
     try {
       const loc = await LocationService.getCurrentLocation({
@@ -121,17 +121,30 @@ export const DoctorListScreen: React.FC<DoctorListScreenProps> = ({
         highAccuracy: true,
         timeoutMs: 10000,
       });
-      if (loc) {
-        setCapturedCoords({ lat: loc.latitude, lng: loc.longitude });
-        const detectedDist = DivisionService.detectDistrictFromGps(loc.latitude, loc.longitude);
-        if (detectedDist) {
-          setNewDocDistrict(detectedDist as any);
-        }
-        const autoArea = await LocationService.reverseGeocodeArea(loc.latitude, loc.longitude);
-        if (autoArea) setNewDocArea(autoArea);
+      if (!loc) {
+        Alert.alert(
+          'GPS Location Required',
+          'RepPulse could not obtain a fresh GPS location.\n\nPlease enable Location/GPS and move to an area with a clear GPS signal, then try again.'
+        );
+        return;
       }
+      if (loc.isMockLocation) {
+        LocationService.validateAuthenticGps(loc, 'Doctor Clinic Geotagging');
+        return;
+      }
+      setCapturedCoords({ lat: loc.latitude, lng: loc.longitude });
+      const detectedDist = DivisionService.detectDistrictFromGps(loc.latitude, loc.longitude);
+      if (detectedDist) {
+        setNewDocDistrict(detectedDist as any);
+      }
+      const autoArea = await LocationService.reverseGeocodeArea(loc.latitude, loc.longitude);
+      if (autoArea) setNewDocArea(autoArea);
     } catch (err) {
       console.warn('GPS area detection error:', err);
+      Alert.alert(
+        'GPS Location Required',
+        'RepPulse could not obtain a fresh GPS location.\n\nPlease enable Location/GPS and move to an area with a clear GPS signal, then try again.'
+      );
     } finally {
       setGpsLoading(false);
     }
@@ -153,6 +166,7 @@ export const DoctorListScreen: React.FC<DoctorListScreenProps> = ({
     setAddModalVisible(true);
 
     // Read safe OS-cached GPS on modal open (avoids native GPS crash while typing)
+    const { LocationService } = require('../../services/location/locationService');
     setGpsLoading(true);
     try {
       const loc = await LocationService.getLastKnownLocationOnly();

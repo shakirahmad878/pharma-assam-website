@@ -52,13 +52,16 @@ export class OrderService {
       gstAmount += (item.itemTotal * rate) / 100;
     });
 
-    const currentUser = AuthService.getCurrentUser() || CURRENT_USER;
+    const currentUser = AuthService.getCurrentUser();
+    if (!currentUser?.id) {
+      throw new Error('Authenticated employee session required to create an order');
+    }
 
     const newOrder: POBOrder = {
       id: `pob_${Date.now()}`,
       orderNumber: `POB-2026-${Math.floor(1000 + Math.random() * 9000)}`,
-      employeeId: currentUser?.id || 'usr-mr-01',
-      employeeName: currentUser?.name || 'Field Representative',
+      employeeId: currentUser.id,
+      employeeName: currentUser.name || 'Field Representative',
       buyerType: orderData.buyerType,
       buyerId: orderData.buyerId,
       buyerName: orderData.buyerName,

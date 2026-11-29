@@ -26,16 +26,16 @@ interface ProfileScreenProps {
 }
 
 export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onBack, onLogout }) => {
-  const [user, setUser] = useState<UserProfile>(AuthService.getCurrentUser());
+  const [user, setUser] = useState<UserProfile | null>(AuthService.getCurrentUser());
   const [editModalVisible, setEditModalVisible] = useState(false);
-  const [phoneInput, setPhoneInput] = useState(user.phone || '');
-  const [emailInput, setEmailInput] = useState(user.email || '');
-  const [hqInput, setHqInput] = useState(user.headquarter || 'Silchar HQ');
+  const [phoneInput, setPhoneInput] = useState(user?.phone || '');
+  const [emailInput, setEmailInput] = useState(user?.email || '');
+  const [hqInput, setHqInput] = useState(user?.headquarter || 'Silchar HQ');
 
   const isManager =
-    user.role === 'REGIONAL_MANAGER' ||
-    user.role === 'SUPER_ADMIN' ||
-    user.role === 'AREA_MANAGER';
+    user?.role === 'REGIONAL_MANAGER' ||
+    user?.role === 'SUPER_ADMIN' ||
+    user?.role === 'AREA_MANAGER';
 
   const [pendingApprovals, setPendingApprovals] = useState<LateLoginRequest[]>([]);
   const [loadingApprovals, setLoadingApprovals] = useState(false);
@@ -59,7 +59,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onBack, onLogout }
   };
 
   const handleApproveLateLogin = async (req: LateLoginRequest) => {
-    const managerName = user.name || 'Bodrud Jaman Sadiol (RSM)';
+    const managerName = user?.name || 'Bodrud Jaman Sadiol (RSM)';
     await SupabaseDbService.updateLateLoginStatus(req.id, 'APPROVED', managerName);
     await loadPendingApprovals();
     Alert.alert(
@@ -69,7 +69,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onBack, onLogout }
   };
 
   const handleRejectLateLogin = async (req: LateLoginRequest) => {
-    const managerName = user.name || 'Bodrud Jaman Sadiol (RSM)';
+    const managerName = user?.name || 'Bodrud Jaman Sadiol (RSM)';
     await SupabaseDbService.updateLateLoginStatus(req.id, 'REJECTED', managerName);
     await loadPendingApprovals();
     Alert.alert(
@@ -91,7 +91,9 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onBack, onLogout }
       headquarter: hqInput.trim() || 'Silchar HQ',
     });
 
-    setUser(updated);
+    if (updated) {
+      setUser(updated);
+    }
     setEditModalVisible(false);
     Alert.alert('Profile Updated ✅', 'Your contact details have been updated successfully.');
   };
@@ -109,6 +111,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onBack, onLogout }
       },
     ]);
   };
+
+  if (!user) {
+    return null;
+  }
 
   const roleTitle =
     user.role === 'DIRECTOR'

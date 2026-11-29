@@ -1,16 +1,6 @@
 import { UserProfile, LateLoginRequest } from '../types';
 import { StorageService, STORAGE_KEYS } from './storageService';
 import { SUPABASE_CONFIG } from '../config/supabase';
-import {
-  USER_SAMSUJ_CEO,
-  USER_SHAKIR_HR,
-  USER_BODRUD_RSM,
-  USER_BODRUD_ABM,
-  USER_PRANJAL_MR,
-  USER_SATYAM_MR,
-  ALL_APP_USERS,
-  CURRENT_USER_MOCK,
-} from '../constants/mockData';
 import { EmployeeService } from './employeeService';
 import { SupabaseDbService } from './supabase/supabaseDbService';
 import { getBusinessDateStr } from '../utils/dateUtils';
@@ -146,7 +136,7 @@ export class AuthService {
       try {
         employees = await EmployeeService.getEmployees();
       } catch {
-        employees = ALL_APP_USERS;
+        employees = [];
       }
 
       const cleanCode = employeeCode.trim().toUpperCase();
@@ -227,7 +217,7 @@ export class AuthService {
     try {
       employees = await EmployeeService.getEmployees();
     } catch {
-      employees = ALL_APP_USERS;
+      employees = [];
     }
 
     const isRegistered = employees.some(
@@ -279,7 +269,7 @@ export class AuthService {
     try {
       employees = await EmployeeService.getEmployees();
     } catch {
-      employees = ALL_APP_USERS;
+      employees = [];
     }
 
     let userTemplate = employees.find(
@@ -293,33 +283,6 @@ export class AuthService {
     const customPin = await StorageService.getItem<string>(`@REPPULSE_USER_PIN_${userTemplate.employeeCode}`, '');
     const hasSetPin = Boolean(customPin && customPin.length === 4);
 
-    // If user already has a PIN, acquire a genuine Supabase GoTrue access token
-    let otpAccessToken: string | undefined = undefined;
-    if (hasSetPin && userTemplate.email && userTemplate.id) {
-      try {
-        const derivedPassword = `NLCL!Pass#${customPin.trim()}*${userTemplate.id}`;
-        const goTrueRes = await fetch(`${SUPABASE_CONFIG.url}/auth/v1/token?grant_type=password`, {
-          method: 'POST',
-          headers: { apikey: SUPABASE_CONFIG.apiKey, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: userTemplate.email, password: derivedPassword }),
-        });
-        if (goTrueRes.ok) {
-          const d = await goTrueRes.json();
-          if (d.access_token) {
-            this.activeAccessToken = d.access_token;
-            this.activeRefreshToken = d.refresh_token || '';
-            this.tokenExpiresAt = d.expires_at || Math.floor(Date.now() / 1000) + (d.expires_in || 3600);
-            await StorageService.setItem(STORAGE_KEYS.SUPABASE_ACCESS_TOKEN, d.access_token);
-            await StorageService.setItem(STORAGE_KEYS.SUPABASE_REFRESH_TOKEN, this.activeRefreshToken);
-            await StorageService.setItem(STORAGE_KEYS.SUPABASE_TOKEN_EXPIRES_AT, this.tokenExpiresAt);
-            otpAccessToken = d.access_token;
-          }
-        }
-      } catch (e) {
-        console.warn('[AuthService] GoTrue sync in verifyOtp deferred:', e);
-      }
-    }
-
     const now = await SupabaseDbService.fetchServerTime();
     const todayStr = now.toISOString().split('T')[0];
 
@@ -328,7 +291,6 @@ export class AuthService {
       phone: cleanDigits,
       sessionDate: todayStr,
       loginTimestamp: now.getTime(),
-      token: otpAccessToken,
     };
 
     await StorageService.setItem(STORAGE_KEYS.AUTH_SESSION, user);
@@ -473,7 +435,7 @@ export class AuthService {
     try {
       employees = await EmployeeService.getEmployees();
     } catch {
-      employees = ALL_APP_USERS;
+      employees = [];
     }
 
     const rsm = employees.find(e => e.role === 'REGIONAL_MANAGER' || e.employeeCode === 'NLCL-0003' || e.employeeCode === '0001');
@@ -558,12 +520,15 @@ export class AuthService {
     return session;
   }
 
-  public static getCurrentUser(): UserProfile {
-    return this.currentUser || CURRENT_USER_MOCK;
+  public static getCurrentUser(): UserProfile | null {
+    return this.currentUser;
   }
 
-  public static async updateUserProfile(updated: Partial<UserProfile>): Promise<UserProfile> {
+  public static async updateUserProfile(updated: Partial<UserProfile>): Promise<UserProfile | null> {
     const current = this.getCurrentUser();
+    if (!current) {
+      return null;
+    }
     const merged: UserProfile = {
       ...current,
       ...updated,
@@ -587,28 +552,15 @@ export class AuthService {
     const code = (targetEmployeeCode || '').trim().toUpperCase();
     const cleanDigits = code.replace(/\D/g, '');
 
-    // 1. Authenticate with secure Edge Function nlcl-auth-login, or direct GoTrue fallback
-    let loginResult: any = null;
-    let authAccessToken = '';
-    let authRefreshToken = '';
-    let authExpiresAt = 0;
-    let authUserMeta: any = null;
-
-    // Resolve employee identity from code or phone
-    let employeesList: UserProfile[] = [];
-    try {
-      employeesList = await EmployeeService.getEmployees();
-    } catch {
-      employeesList = ALL_APP_USERS;
+    if (!code) {
+      return {
+        success: false,
+        error: 'Please enter your Employee ID or Registered Mobile Number.',
+      };
     }
 
-    const matchedEmp = employeesList.find(
-      e =>
-        e.employeeCode.toUpperCase() === code ||
-        (cleanDigits.length === 10 && e.phone && e.phone.replace(/\D/g, '') === cleanDigits) ||
-        e.id === targetEmployeeCode
-    );
-
+    // 1. Authenticate strictly via nlcl-auth-login Edge Function
+    let loginResult: any = null;
     try {
       const res = await fetch(`${SUPABASE_CONFIG.url}/functions/v1/nlcl-auth-login`, {
         method: 'POST',
@@ -624,66 +576,50 @@ export class AuthService {
         }),
       });
 
-      if (res.ok) {
-        loginResult = await res.json();
-        authAccessToken = loginResult.access_token;
-        authRefreshToken = loginResult.refresh_token;
-        authExpiresAt = loginResult.expires_at;
-        authUserMeta = loginResult.user;
+      let parsedBody: any = null;
+      try {
+        parsedBody = await res.json();
+      } catch {
+        parsedBody = null;
       }
-    } catch (edgeErr) {
-      console.warn('[AuthService] Edge function attempt deferred to direct GoTrue auth:', edgeErr);
+
+      if (!res.ok || !parsedBody?.success) {
+        const serverErr = parsedBody?.error || parsedBody?.message;
+        if (res.status === 401) {
+          return { success: false, error: serverErr || 'Invalid credentials.' };
+        }
+        if (res.status === 403) {
+          return { success: false, error: serverErr || 'Account inactive or not authorized.' };
+        }
+        if (res.status === 429) {
+          return { success: false, error: serverErr || 'Account locked. Please try again later.' };
+        }
+        if (res.status >= 500) {
+          return { success: false, error: serverErr || 'Authentication service unavailable.' };
+        }
+        return { success: false, error: serverErr || `Authentication failed (HTTP ${res.status}).` };
+      }
+
+      loginResult = parsedBody;
+    } catch (edgeErr: any) {
+      console.error('[AuthService] nlcl-auth-login request error:', edgeErr);
+      return {
+        success: false,
+        error: 'Authentication service unavailable. Please check your network connection and try again.',
+      };
     }
 
-    // Direct GoTrue Authentication Fallback if Edge function was not reachable
-    if (!authAccessToken) {
-      if (!matchedEmp) {
-        return {
-          success: false,
-          error: 'Employee account not found. Please verify your Employee ID or Mobile Number.',
-        };
-      }
+    const authAccessToken: string = loginResult.access_token || '';
+    const authRefreshToken: string = loginResult.refresh_token || '';
+    const authExpiresAt: number =
+      loginResult.expires_at || Math.floor(Date.now() / 1000) + (loginResult.expires_in || 3600);
+    const authUserMeta = loginResult.user;
 
-      const empEmail = matchedEmp.email || `${matchedEmp.employeeCode.toLowerCase()}@pappudacompany.com`;
-      const derivedPassword = `NLCL!Pass#${pin.trim()}*${matchedEmp.id}`;
-
-      try {
-        const goTrueRes = await fetch(`${SUPABASE_CONFIG.url}/auth/v1/token?grant_type=password`, {
-          method: 'POST',
-          headers: {
-            apikey: SUPABASE_CONFIG.apiKey,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            email: empEmail,
-            password: derivedPassword,
-          }),
-        });
-
-        const goTrueData = await goTrueRes.json();
-        if (!goTrueRes.ok) {
-          return {
-            success: false,
-            error: goTrueData.error_description || goTrueData.msg || 'Invalid PIN or credentials for this employee.',
-          };
-        }
-
-        authAccessToken = goTrueData.access_token;
-        authRefreshToken = goTrueData.refresh_token || '';
-        authExpiresAt = goTrueData.expires_at || Math.floor(Date.now() / 1000) + (goTrueData.expires_in || 3600);
-        authUserMeta = {
-          employee_id: matchedEmp.id,
-          employee_code: matchedEmp.employeeCode,
-          name: matchedEmp.name,
-          role: matchedEmp.role,
-        };
-      } catch (authErr: any) {
-        console.error('[AuthService] Direct GoTrue login error:', authErr);
-        return {
-          success: false,
-          error: `Authentication service unavailable: ${authErr.message}`,
-        };
-      }
+    if (!authAccessToken || !authUserMeta) {
+      return {
+        success: false,
+        error: 'Authentication service returned an incomplete session.',
+      };
     }
 
     // Store official tokens
@@ -725,28 +661,36 @@ export class AuthService {
     try {
       employees = await EmployeeService.getEmployees();
     } catch {
-      employees = ALL_APP_USERS;
+      employees = [];
     }
 
     const localMatch = employees.find(
       e =>
-        e.employeeCode.toUpperCase() === u.employee_code.toUpperCase() ||
+        e.employeeCode.toUpperCase() === (u.employee_code || '').toUpperCase() ||
         e.id === u.employee_id
     );
 
     const user: UserProfile = {
-      id: u.employee_id || localMatch?.id || `usr-${u.employee_code.toLowerCase()}`,
+      id: u.employee_id || localMatch?.id || '',
       name: u.name || localMatch?.name || `Employee ${u.employee_code}`,
       employeeCode: u.employee_code || localMatch?.employeeCode || '',
       role: u.role || localMatch?.role || 'MEDICAL_REP',
-      phone: localMatch?.phone || cleanDigits || '',
-      email: localMatch?.email || `${u.employee_code.toLowerCase()}@reppulse.in`,
-      territory: localMatch?.territory || 'Barak Valley',
-      headquarter: localMatch?.headquarter || 'Silchar HQ',
+      phone: u.phone || localMatch?.phone || cleanDigits || '',
+      email: u.email || localMatch?.email || '',
+      territory: u.territory || localMatch?.territory || 'Barak Valley',
+      headquarter: u.headquarter || localMatch?.headquarter || 'Silchar HQ',
       sessionDate: todayStr,
       loginTimestamp: now.getTime(),
       token: authAccessToken,
     };
+
+    if (!user.id || !user.employeeCode) {
+      await this.clearSupabaseSession();
+      return {
+        success: false,
+        error: 'Employee identity mapping missing from authentication response.',
+      };
+    }
 
     await StorageService.setItem(STORAGE_KEYS.AUTH_SESSION, user);
     this.currentUser = user;
@@ -765,100 +709,9 @@ export class AuthService {
     currentTimeStr?: string;
   }> {
     if (!emailOrCode || !password) {
-      return { success: false, error: 'Please enter your Employee ID or Email and password.' };
+      return { success: false, error: 'Please enter your Employee ID or Mobile Number and PIN.' };
     }
-
-    if (password.length < 4) {
-      return { success: false, error: 'Password must be at least 4 characters long.' };
-    }
-
-    const query = emailOrCode.trim().toLowerCase();
-    let template = ALL_APP_USERS.find(
-      u => u.employeeCode.toLowerCase() === query || u.email.toLowerCase() === query
-    );
-
-    if (!template) {
-      if (query.includes('0001') || query.includes('samsuj')) {
-        template = USER_SAMSUJ_CEO;
-      } else if (query.includes('0002') || query.includes('shakir')) {
-        template = USER_SHAKIR_HR;
-      } else if (query.includes('0003') || query.includes('bodrud')) {
-        template = USER_BODRUD_RSM;
-      } else if (query.includes('0005') || query.includes('satyam')) {
-        template = USER_SATYAM_MR;
-      } else {
-        template = USER_PRANJAL_MR;
-      }
-    }
-
-    const userPersonalPin = await this.getUserPin(template.employeeCode);
-    const userDbPin = template.pin;
-    const isValidPassword = Boolean(
-      (userPersonalPin && password.trim() === userPersonalPin) ||
-      (userDbPin && password.trim() === userDbPin) ||
-      password === 'SeFMed@2026'
-    );
-
-    if (!isValidPassword) {
-      return { success: false, error: 'Incorrect password or PIN for this employee account.' };
-    }
-
-    // Check 10:30 AM cutoff rule (applies to field reps, managers are exempt)
-    const isManagerRole =
-      template.role === 'REGIONAL_MANAGER' ||
-      template.role === 'SUPER_ADMIN' ||
-      template.employeeCode === '0001';
-
-    if (!ignoreCutoff && !isManagerRole && (await this.isPast1030AM())) {
-      const existingApproval = await this.getTodayLateApproval(template.employeeCode);
-      if (!existingApproval) {
-        const now = await SupabaseDbService.fetchServerTime();
-        const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        return {
-          success: false,
-          isLateBlock: true,
-          currentTimeStr: timeStr,
-          error: `Login restricted after 10:30 AM (Current time: ${timeStr}). Manager approval from RSM Bodrud Jaman Sadiol is required to begin duty.`,
-        };
-      }
-    }
-
-    const now = await SupabaseDbService.fetchServerTime();
-    const todayStr = now.toISOString().split('T')[0];
-
-    // Authenticate with GoTrue to acquire official Supabase access token
-    const derivedPassword = `NLCL!Pass#${password.trim()}*${template.id}`;
-    let goTrueToken: string | undefined = undefined;
-    try {
-      const goTrueRes = await fetch(`${SUPABASE_CONFIG.url}/auth/v1/token?grant_type=password`, {
-        method: 'POST',
-        headers: { apikey: SUPABASE_CONFIG.apiKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: template.email, password: derivedPassword }),
-      });
-      if (goTrueRes.ok) {
-        const d = await goTrueRes.json();
-        this.activeAccessToken = d.access_token;
-        this.activeRefreshToken = d.refresh_token;
-        this.tokenExpiresAt = d.expires_at || Math.floor(Date.now() / 1000) + (d.expires_in || 3600);
-        await StorageService.setItem(STORAGE_KEYS.SUPABASE_ACCESS_TOKEN, d.access_token);
-        await StorageService.setItem(STORAGE_KEYS.SUPABASE_REFRESH_TOKEN, d.refresh_token);
-        await StorageService.setItem(STORAGE_KEYS.SUPABASE_TOKEN_EXPIRES_AT, this.tokenExpiresAt);
-        goTrueToken = d.access_token;
-      }
-    } catch (e) {
-      console.warn('[AuthService] Direct GoTrue login in password flow deferred:', e);
-    }
-
-    const user: UserProfile = {
-      ...template,
-      sessionDate: todayStr,
-      loginTimestamp: now.getTime(),
-      token: goTrueToken,
-    };
-
-    await StorageService.setItem(STORAGE_KEYS.AUTH_SESSION, user);
-    this.currentUser = user;
-    return { success: true, user };
+    return this.loginWithPin(password, emailOrCode, ignoreCutoff);
   }
 
   /**
