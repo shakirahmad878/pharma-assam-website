@@ -17,6 +17,7 @@ import { VisitService } from '../../services/visitService';
 import { DoctorService } from '../../services/doctorService';
 import { AuthService } from '../../services/authService';
 import { OrderService } from '../../services/orderService';
+import { LocationService } from '../../services/location/locationService';
 import { Doctor, AccompaniedPerson, VisitRecord, VisitObjective, Product } from '../../types';
 
 interface VisitExecutionScreenProps {
@@ -211,9 +212,36 @@ export const VisitExecutionScreen: React.FC<VisitExecutionScreenProps> = ({
 
     const user = AuthService.getCurrentUser();
     if (!user?.id) {
+      setSubmitting(false);
       Alert.alert('Session Error', 'Active employee session not found. Please log in again.');
       return;
     }
+
+    // Capture fresh device GPS for employee check-in (never fall back to clinic or last-known coords)
+    const employeeLocation = await LocationService.getCurrentLocation({
+      forceFresh: true,
+      highAccuracy: true,
+      timeoutMs: 10000,
+    });
+
+    if (!employeeLocation) {
+      setSubmitting(false);
+      Alert.alert(
+        'Fresh GPS Fix Required 🛰️',
+        'Unable to capture your current GPS location for visit check-in. Please ensure GPS is enabled and tap Complete Call to retry.'
+      );
+      return;
+    }
+
+    if (employeeLocation.isMockLocation) {
+      setSubmitting(false);
+      LocationService.validateAuthenticGps(employeeLocation, 'Visit Check-In');
+      return;
+    }
+
+    const checkInLatitude = employeeLocation.latitude;
+    const checkInLongitude = employeeLocation.longitude;
+    const checkInAccuracyMeters = employeeLocation.accuracyMeters;
 
     await VisitService.recordVisit({
       customerType,
@@ -230,14 +258,16 @@ export const VisitExecutionScreen: React.FC<VisitExecutionScreenProps> = ({
       routeName: activeChamber.area,
       date: new Date().toISOString().split('T')[0],
       checkInTimestamp: new Date(Date.now() - durationMinutes * 60000).toISOString(),
-      checkInLatitude: activeChamberLat,
-      checkInLongitude: activeChamberLng,
-      checkInAccuracyMeters: 14,
+      clinicLatitude: activeChamberLat,
+      clinicLongitude: activeChamberLng,
+      checkInLatitude,
+      checkInLongitude,
+      checkInAccuracyMeters,
       checkInDistanceMeters: distanceMeters,
       isGeofenceVerified,
       checkOutTimestamp: new Date().toISOString(),
-      checkOutLatitude: activeChamberLat,
-      checkOutLongitude: activeChamberLng,
+      checkOutLatitude: checkInLatitude,
+      checkOutLongitude: checkInLongitude,
       visitDurationMinutes: durationMinutes,
       visitPurpose: 'ROUTINE_CALL',
       visitObjective,

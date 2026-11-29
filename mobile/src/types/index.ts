@@ -323,6 +323,8 @@ export interface VisitRecord {
   routeName?: string;
   date: string;
   checkInTimestamp: string;
+  clinicLatitude?: number;
+  clinicLongitude?: number;
   checkInLatitude: number;
   checkInLongitude: number;
   checkInAccuracyMeters: number;
