@@ -11,7 +11,11 @@ import {
   Alert,
   Dimensions,
   ActivityIndicator,
+  Platform,
 } from 'react-native';
+
+const RNKeyboardAvoidingView: React.ComponentType<any> =
+  (require('react-native') as any).KeyboardAvoidingView || View;
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, radius, shadows } from '../../constants/theme';
 import { Header } from '../../components/common/Header';
@@ -1094,48 +1098,81 @@ export const ExpensesScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
       )}
 
       {/* Add Daily Expense Modal */}
-      <Modal visible={addModalVisible} transparent animationType="slide">
-        <View style={styles.modalOverlay}>
-          <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', paddingVertical: 20 }}>
-            <View style={styles.modalCard}>
-              <Text style={styles.modalTitle}>+ Add Daily Expense</Text>
-
-              <Text style={styles.modalFieldLabel}>Date (YYYY-MM-DD)</Text>
-              <TextInput
-                style={styles.modalInput}
-                value={expDate}
-                onChangeText={setExpDate}
-                placeholder="2026-11-29"
-              />
-
-              <Text style={styles.modalFieldLabel}>Station Type (NLCL Schedule I(a) DA)</Text>
-              <View style={{ flexDirection: 'row', gap: 6, marginBottom: 10 }}>
-                {(['HQ', 'EX_HQ', 'OUTSTATION'] as const).map(st => {
-                  const active = expStationType === st;
-                  const label = st === 'HQ' ? 'HQ (₹220)' : st === 'EX_HQ' ? 'EX (₹250)' : 'OUT (₹1000)';
-                  return (
-                    <TouchableOpacity
-                      key={st}
-                      onPress={() => setExpStationType(st)}
-                      style={{
-                        flex: 1,
-                        paddingVertical: 8,
-                        borderRadius: 8,
-                        alignItems: 'center',
-                        backgroundColor: active ? '#2563EB' : '#F1F5F9',
-                      }}
-                    >
-                      <Text style={{ fontSize: 11, fontWeight: '700', color: active ? '#FFFFFF' : '#334155' }}>
-                        {label}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
+      <Modal
+        visible={addModalVisible}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => {
+          if (!savingExpense) setAddModalVisible(false);
+        }}
+      >
+        <RNKeyboardAvoidingView
+          style={styles.expenseModalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <SafeAreaView style={styles.expenseModalSafeArea}>
+            <View style={styles.expenseModalCard}>
+              <View style={styles.expenseModalHeader}>
+                <Text style={styles.expenseModalHeaderTitle}>+ Add Daily Expense</Text>
+                <TouchableOpacity
+                  disabled={savingExpense}
+                  onPress={() => setAddModalVisible(false)}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                >
+                  <Ionicons name="close" size={22} color="#FFFFFF" />
+                </TouchableOpacity>
               </View>
 
-              <Text style={styles.modalFieldLabel}>Quick-Pick SFC Route (Optional)</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
-                <View style={{ flexDirection: 'row', gap: 6 }}>
+              <ScrollView
+                style={styles.expenseModalScroll}
+                contentContainerStyle={styles.expenseModalScrollContent}
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={true}
+              >
+                <Text style={[styles.modalFieldLabel, { marginTop: 0 }]}>Date (YYYY-MM-DD)</Text>
+                <TextInput
+                  style={[styles.modalInput, styles.expenseModalInput]}
+                  value={expDate}
+                  onChangeText={setExpDate}
+                  placeholder="2026-11-29"
+                  placeholderTextColor="#94A3B8"
+                />
+
+                <Text style={styles.modalFieldLabel}>Station Type (NLCL Schedule I(a) DA)</Text>
+                <View style={{ flexDirection: 'row', gap: 6, marginBottom: 4 }}>
+                  {(['HQ', 'EX_HQ', 'OUTSTATION'] as const).map(st => {
+                    const active = expStationType === st;
+                    const label = st === 'HQ' ? 'HQ (₹220)' : st === 'EX_HQ' ? 'EX (₹250)' : 'OUT (₹1000)';
+                    return (
+                      <TouchableOpacity
+                        key={st}
+                        onPress={() => setExpStationType(st)}
+                        style={{
+                          flex: 1,
+                          paddingVertical: 9,
+                          borderRadius: 8,
+                          alignItems: 'center',
+                          backgroundColor: active ? '#2563EB' : '#F1F5F9',
+                          borderWidth: 1,
+                          borderColor: active ? '#2563EB' : '#E2E8F0',
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: active ? '#FFFFFF' : '#334155' }}>
+                          {label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <Text style={styles.modalFieldLabel}>Quick-Pick SFC Route (Optional)</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={{ marginBottom: 4 }}
+                  contentContainerStyle={{ gap: 6, paddingVertical: 2 }}
+                >
                   {sfcList.slice(0, 10).map(sfc => {
                     const active = selectedSfcId === sfc.id;
                     return (
@@ -1144,7 +1181,7 @@ export const ExpensesScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
                         onPress={() => handleSelectSfcPreset(sfc)}
                         style={{
                           paddingHorizontal: 10,
-                          paddingVertical: 6,
+                          paddingVertical: 7,
                           borderRadius: 8,
                           backgroundColor: active ? '#DBEAFE' : '#F8FAFC',
                           borderWidth: 1,
@@ -1157,70 +1194,75 @@ export const ExpensesScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
                       </TouchableOpacity>
                     );
                   })}
+                </ScrollView>
+
+                <Text style={styles.modalFieldLabel}>Route / Destination</Text>
+                <TextInput
+                  style={[styles.modalInput, styles.expenseModalInput]}
+                  value={expRoute}
+                  onChangeText={text => {
+                    setExpRoute(text);
+                    if (selectedSfcId) setSelectedSfcId(null);
+                  }}
+                  placeholder="e.g. Silchar HQ -> SMCH & Hospital Road"
+                  placeholderTextColor="#94A3B8"
+                />
+
+                <Text style={styles.modalFieldLabel}>Distance (km) — TA @ ₹3.50/km</Text>
+                <TextInput
+                  style={[styles.modalInput, styles.expenseModalInput]}
+                  value={expDistanceKm}
+                  keyboardType="numeric"
+                  onChangeText={setExpDistanceKm}
+                  placeholder="0"
+                  placeholderTextColor="#94A3B8"
+                />
+
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.modalFieldLabel}>Hotel (₹)</Text>
+                    <TextInput
+                      style={[styles.modalInput, styles.expenseModalInput]}
+                      value={expHotelAmount}
+                      keyboardType="numeric"
+                      onChangeText={setExpHotelAmount}
+                      placeholder="0"
+                      placeholderTextColor="#94A3B8"
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.modalFieldLabel}>Misc (₹)</Text>
+                    <TextInput
+                      style={[styles.modalInput, styles.expenseModalInput]}
+                      value={expMiscAmount}
+                      keyboardType="numeric"
+                      onChangeText={setExpMiscAmount}
+                      placeholder="0"
+                      placeholderTextColor="#94A3B8"
+                    />
+                  </View>
+                </View>
+
+                <Text style={styles.modalFieldLabel}>Remarks (Optional)</Text>
+                <TextInput
+                  style={[styles.modalInput, styles.expenseModalInput]}
+                  value={expRemarks}
+                  onChangeText={setExpRemarks}
+                  placeholder="Field visit / travel notes"
+                  placeholderTextColor="#94A3B8"
+                />
+
+                <View style={styles.expenseModalSummaryBox}>
+                  <Text style={{ fontSize: 12, color: '#475569' }}>
+                    TA: ₹{computedTa}  •  DA: ₹{computedDa}  •  Hotel/Misc: ₹{validHotel + validMisc}
+                  </Text>
+                  <Text style={{ fontSize: 15, fontWeight: '800', color: '#2563EB', marginTop: 4 }}>
+                    Total Claim: ₹{computedTotal}
+                  </Text>
                 </View>
               </ScrollView>
 
-              <Text style={styles.modalFieldLabel}>Route / Destination</Text>
-              <TextInput
-                style={styles.modalInput}
-                value={expRoute}
-                onChangeText={text => {
-                  setExpRoute(text);
-                  if (selectedSfcId) setSelectedSfcId(null);
-                }}
-                placeholder="e.g. Silchar HQ -> SMCH & Hospital Road"
-              />
-
-              <Text style={styles.modalFieldLabel}>Distance (km) — TA @ ₹3.50/km</Text>
-              <TextInput
-                style={styles.modalInput}
-                value={expDistanceKm}
-                keyboardType="numeric"
-                onChangeText={setExpDistanceKm}
-                placeholder="0"
-              />
-
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.modalFieldLabel}>Hotel (₹)</Text>
-                  <TextInput
-                    style={styles.modalInput}
-                    value={expHotelAmount}
-                    keyboardType="numeric"
-                    onChangeText={setExpHotelAmount}
-                    placeholder="0"
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.modalFieldLabel}>Misc (₹)</Text>
-                  <TextInput
-                    style={styles.modalInput}
-                    value={expMiscAmount}
-                    keyboardType="numeric"
-                    onChangeText={setExpMiscAmount}
-                    placeholder="0"
-                  />
-                </View>
-              </View>
-
-              <Text style={styles.modalFieldLabel}>Remarks (Optional)</Text>
-              <TextInput
-                style={styles.modalInput}
-                value={expRemarks}
-                onChangeText={setExpRemarks}
-                placeholder="Field visit / travel notes"
-              />
-
-              <View style={{ backgroundColor: '#F8FAFC', borderRadius: 8, padding: 10, marginBottom: 12, borderWidth: 1, borderColor: '#E2E8F0' }}>
-                <Text style={{ fontSize: 12, color: '#475569' }}>
-                  TA: ₹{computedTa}  •  DA: ₹{computedDa}  •  Hotel/Misc: ₹{validHotel + validMisc}
-                </Text>
-                <Text style={{ fontSize: 15, fontWeight: '800', color: '#2563EB', marginTop: 4 }}>
-                  Total Claim: ₹{computedTotal}
-                </Text>
-              </View>
-
-              <View style={styles.modalBtnRow}>
+              <View style={styles.expenseModalFooter}>
                 <TouchableOpacity
                   style={[styles.modalBtn, { backgroundColor: '#94A3B8' }]}
                   disabled={savingExpense}
@@ -1237,8 +1279,8 @@ export const ExpensesScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
                 </TouchableOpacity>
               </View>
             </View>
-          </ScrollView>
-        </View>
+          </SafeAreaView>
+        </RNKeyboardAvoidingView>
       </Modal>
 
       {/* Expense Detail Popup matching Images 26 & 27 */}
@@ -2814,6 +2856,70 @@ const styles = StyleSheet.create({
   modalBtnRow: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 16 },
   modalBtn: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: radius.sm },
   modalBtnText: { color: '#ffffff', fontWeight: '700', fontSize: 13 },
+  expenseModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.6)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+  },
+  expenseModalSafeArea: {
+    flex: 1,
+    width: '100%',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  expenseModalCard: {
+    width: '100%',
+    maxWidth: 420,
+    maxHeight: '88%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    overflow: 'hidden',
+    ...shadows.lg,
+  },
+  expenseModalHeader: {
+    backgroundColor: '#2563EB',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  expenseModalHeaderTitle: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  expenseModalScroll: {
+    flexGrow: 0,
+  },
+  expenseModalScrollContent: {
+    padding: 16,
+    paddingBottom: 18,
+  },
+  expenseModalInput: {
+    backgroundColor: '#FFFFFF',
+    marginBottom: 4,
+  },
+  expenseModalSummaryBox: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 8,
+    padding: 12,
+    marginTop: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  expenseModalFooter: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderTopWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+  },
 
   // Top Tab Switchers
   topTabRow: { flexDirection: 'row', backgroundColor: '#E2E8F0', padding: 4, margin: spacing.md, borderRadius: radius.md },
