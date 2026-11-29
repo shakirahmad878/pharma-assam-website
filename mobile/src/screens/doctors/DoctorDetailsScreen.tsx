@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -91,7 +91,11 @@ export const DoctorDetailsScreen: React.FC<DoctorDetailsScreenProps> = ({
     canStartVisit: false,
     statusText: 'Acquiring GPS satellite fix to registered chambers...',
   });
-  const [checkingLocation, setCheckingLocation] = useState(true);
+  const [checkingLocation, setCheckingLocation] = useState(false);
+  const [gpsState, setGpsState] = useState<'idle' | 'acquiring' | 'success' | 'error'>('idle');
+  const [gpsErrorReason, setGpsErrorReason] = useState<string | null>(null);
+  const gpsInFlightRef = useRef(false);
+  const isMountedRef = useRef(true);
 
   // Multi-Chamber State
   const [addClinicModalVisible, setAddClinicModalVisible] = useState(false);
@@ -114,12 +118,18 @@ export const DoctorDetailsScreen: React.FC<DoctorDetailsScreenProps> = ({
   const isManager = DivisionService.isManager(currentUser);
 
   useEffect(() => {
+    isMountedRef.current = true;
     setCurrentUser(AuthService.getCurrentUser());
     loadDoctor();
     EmployeeService.getEmployees().then(emps => {
-      if (emps && emps.length > 0) setEmployeesList(emps);
+      if (isMountedRef.current && emps && emps.length > 0) setEmployeesList(emps);
     }).catch(() => {});
-    VisitService.getVisitsForCustomer(doctorId).then(v => setPastVisits(v || [])).catch(() => {});
+    VisitService.getVisitsForCustomer(doctorId).then(v => {
+      if (isMountedRef.current) setPastVisits(v || []);
+    }).catch(() => {});
+    return () => {
+      isMountedRef.current = false;
+    };
   }, [doctorId]);
 
   const handleOpenAssignModal = async () => {
@@ -170,44 +180,87 @@ export const DoctorDetailsScreen: React.FC<DoctorDetailsScreenProps> = ({
   };
 
   const checkGeofence = async (doc: Doctor) => {
+    if (gpsInFlightRef.current) {
+      return;
+    }
+
+    gpsInFlightRef.current = true;
     setCheckingLocation(true);
-    const loc = await LocationService.getCurrentLocation();
-    setCheckingLocation(false);
+    setGpsState('acquiring');
+    setGpsErrorReason(null);
+    setGeofenceEval(prev => ({
+      ...prev,
+      statusText: '📡 Acquiring fresh high-accuracy GPS fix...',
+    }));
 
-    if (loc) {
-      if (loc.isMockLocation) {
-        LocationService.validateAuthenticGps(loc, 'Doctor Clinic Visit');
-      }
-
-      const doctorClinics = (doc.clinics && doc.clinics.length > 0)
-        ? doc.clinics
-        : [{
-            id: 'clinic-primary',
-            name: doc.clinicName,
-            address: doc.clinicAddress,
-            area: doc.area,
-            latitude: doc.latitude,
-            longitude: doc.longitude,
-            isPrimary: true,
-          }];
-
-      const evaluation = GeofenceService.evaluateMultiClinicGeofence(
-        doctorClinics,
-        loc.latitude,
-        loc.longitude,
-        loc.accuracyMeters,
-        doc.geofenceRadiusMeters || 100,
-        loc.isMockLocation
-      );
-      setGeofenceEval(evaluation);
-    } else {
-      setGeofenceEval({
-        status: 'LOCATION_ACCURACY_LOW',
-        distanceMeters: -1,
-        isWithinRadius: false,
-        canStartVisit: false,
-        statusText: '📡 GPS Satellite Acquiring... Tap ↻ Recheck or step near a window.',
+    try {
+      const diag = await LocationService.getCurrentLocationWithDiagnostics({
+        forceFresh: true,
+        highAccuracy: true,
+        timeoutMs: 15000,
       });
+
+      if (!isMountedRef.current) return;
+
+      if (diag.location) {
+        const loc = diag.location;
+        if (loc.isMockLocation) {
+          LocationService.validateAuthenticGps(loc, 'Doctor Clinic Visit');
+        }
+
+        const doctorClinics = (doc.clinics && doc.clinics.length > 0)
+          ? doc.clinics
+          : [{
+              id: 'clinic-primary',
+              name: doc.clinicName,
+              address: doc.clinicAddress,
+              area: doc.area,
+              latitude: doc.latitude,
+              longitude: doc.longitude,
+              isPrimary: true,
+            }];
+
+        const evaluation = GeofenceService.evaluateMultiClinicGeofence(
+          doctorClinics,
+          loc.latitude,
+          loc.longitude,
+          loc.accuracyMeters,
+          doc.geofenceRadiusMeters || 100,
+          loc.isMockLocation
+        );
+        setGeofenceEval(evaluation);
+        setGpsState('success');
+      } else {
+        const reason = diag.errorMessage || 'Unable to acquire fresh GPS fix. Tap Retry.';
+        setGpsErrorReason(reason);
+        setGpsState('error');
+        setGeofenceEval({
+          status: 'LOCATION_ACCURACY_LOW',
+          distanceMeters: -1,
+          isWithinRadius: false,
+          canStartVisit: false,
+          statusText: `⚠ ${reason}`,
+        });
+      }
+    } catch (err) {
+      console.warn('[DoctorDetails] checkGeofence error:', err);
+      if (isMountedRef.current) {
+        const reason = 'Unable to read device GPS. Tap Retry.';
+        setGpsErrorReason(reason);
+        setGpsState('error');
+        setGeofenceEval({
+          status: 'LOCATION_ACCURACY_LOW',
+          distanceMeters: -1,
+          isWithinRadius: false,
+          canStartVisit: false,
+          statusText: `⚠ ${reason}`,
+        });
+      }
+    } finally {
+      gpsInFlightRef.current = false;
+      if (isMountedRef.current) {
+        setCheckingLocation(false);
+      }
     }
   };
 
@@ -595,7 +648,7 @@ export const DoctorDetailsScreen: React.FC<DoctorDetailsScreenProps> = ({
         <Card style={geofenceEval.isWithinRadius ? styles.geofenceCardOk : styles.geofenceCardWarn}>
           <View style={styles.geofenceHeader}>
             <Text style={styles.geofenceTitle}>📍 Clinic Geofence Verification</Text>
-            <TouchableOpacity onPress={() => checkGeofence(doctor)}>
+            <TouchableOpacity disabled={checkingLocation} onPress={() => checkGeofence(doctor)}>
               <Text style={styles.recheckText}>{checkingLocation ? 'Checking...' : '↻ Recheck'}</Text>
             </TouchableOpacity>
           </View>
@@ -779,25 +832,33 @@ export const DoctorDetailsScreen: React.FC<DoctorDetailsScreenProps> = ({
             title={
               doctor.todayVisitStatus === 'COMPLETED'
                 ? "✔ Visit Completed Today"
-                : checkingLocation
+                : checkingLocation || gpsState === 'acquiring'
                 ? "📡 Acquiring GPS Satellite..."
+                : gpsState === 'error'
+                ? "⚠ GPS Unavailable — Tap to Retry"
+                : gpsState === 'idle'
+                ? "📡 Acquire GPS to Start Visit"
                 : geofenceEval.canStartVisit
                 ? `✓ Start Visit at ${geofenceEval.matchedClinicName || doctor.clinicName}`
-                : (geofenceEval.status === 'NOT_STARTED' || geofenceEval.distanceMeters < 0 || (geofenceEval.distanceMeters === 0 && !geofenceEval.isWithinRadius))
-                ? "📡 Acquiring GPS... (Tap to Retry)"
                 : !geofenceEval.isWithinRadius
                 ? `🚫 Out of Range (${Math.round(geofenceEval.distanceMeters)}m Away)`
                 : `📡 Weak GPS Signal (±${Math.round(geofenceEval.accuracyMeters || 0)}m)`
             }
+            disabled={checkingLocation || gpsState === 'acquiring'}
             onPress={() => {
               if (doctor.todayVisitStatus === 'COMPLETED') {
                 Alert.alert('Visit Done', `You have already logged today's visit for ${doctor.name}.`);
                 return;
               }
+              if (checkingLocation || gpsState === 'acquiring') {
+                return;
+              }
+              if (gpsState === 'idle' || gpsState === 'error') {
+                checkGeofence(doctor);
+                return;
+              }
               if (geofenceEval.canStartVisit) {
                 onStartVisit(doctor, true, geofenceEval.distanceMeters, geofenceEval.matchedClinic);
-              } else if (geofenceEval.status === 'NOT_STARTED' || geofenceEval.distanceMeters < 0 || (geofenceEval.distanceMeters === 0 && !geofenceEval.isWithinRadius)) {
-                checkGeofence(doctor);
               } else if (!geofenceEval.isWithinRadius) {
                 Alert.alert(
                   'Visit Blocked - Out of 100m Range 🚫',
@@ -812,6 +873,11 @@ export const DoctorDetailsScreen: React.FC<DoctorDetailsScreenProps> = ({
             }}
             variant={geofenceEval.canStartVisit && doctor.todayVisitStatus !== 'COMPLETED' ? "primary" : "secondary"}
           />
+          {gpsState === 'error' && gpsErrorReason ? (
+            <Text style={{ fontSize: 11, color: '#DC2626', textAlign: 'center', marginTop: 6 }}>
+              {gpsErrorReason}
+            </Text>
+          ) : null}
         </View>
 
         {/* Delete Doctor Button */}

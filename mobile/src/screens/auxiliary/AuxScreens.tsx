@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -39,6 +39,7 @@ import { SupabaseDbService } from '../../services/supabase/supabaseDbService';
 import { DoctorService } from '../../services/doctorService';
 import { VisitService } from '../../services/visitService';
 import { StorageService, STORAGE_KEYS } from '../../services/storageService';
+import { SyncService } from '../../services/sync/syncService';
 import { TourPlanRescheduleRequest } from '../../types';
 
 const { width } = Dimensions.get('window');
@@ -704,25 +705,219 @@ export const TourPlanScreen: React.FC<{ onBack: () => void; onNavigate?: (s: str
 /* =========================================================================================
    2. EXPENSES & STANDARD FARE CHART (SFC) (Images 6, 7, 26, 27)
    ========================================================================================= */
+const NLCL_TA_RATE_PER_KM = 3.5;
+const NLCL_DA_RATES: Record<'HQ' | 'EX_HQ' | 'OUTSTATION', number> = {
+  HQ: 220,
+  EX_HQ: 250,
+  OUTSTATION: 1000,
+};
+
+type LocalExpenseItem = DailyExpenseItem & {
+  employeeCode?: string;
+  routeId?: string | null;
+  syncStatus?: 'SYNCED' | 'PENDING';
+};
+
 export const ExpensesScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   const [activeTab, setActiveTab] = useState<'EXPENSES' | 'SFC'>('EXPENSES');
-  const [selectedExpense, setSelectedExpense] = useState<DailyExpenseItem | null>(null);
+  const [selectedExpense, setSelectedExpense] = useState<LocalExpenseItem | null>(null);
   const [searchRoute, setSearchRoute] = useState('');
   const [sfcList, setSfcList] = useState<SFCRouteEntry[]>(MOCK_SFC_ROUTES);
-  const [expensesList, setExpensesList] = useState<DailyExpenseItem[]>([]);
+  const [expensesList, setExpensesList] = useState<LocalExpenseItem[]>([]);
+
+  // Add Expense Modal State
+  const [addModalVisible, setAddModalVisible] = useState(false);
+  const [savingExpense, setSavingExpense] = useState(false);
+  const savingExpenseRef = useRef(false);
+  const draftClaimIdRef = useRef<string>('');
+  const [expDate, setExpDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [expStationType, setExpStationType] = useState<'HQ' | 'EX_HQ' | 'OUTSTATION'>('HQ');
+  const [selectedSfcId, setSelectedSfcId] = useState<string | null>(null);
+  const [expRoute, setExpRoute] = useState('');
+  const [expDistanceKm, setExpDistanceKm] = useState('0');
+  const [expHotelAmount, setExpHotelAmount] = useState('0');
+  const [expMiscAmount, setExpMiscAmount] = useState('0');
+  const [expRemarks, setExpRemarks] = useState('');
+
+  const mergeExpensesById = (serverRows: LocalExpenseItem[], localRows: LocalExpenseItem[]): LocalExpenseItem[] => {
+    const map = new Map<string, LocalExpenseItem>();
+    for (const row of serverRows) {
+      map.set(row.id, { ...row, syncStatus: 'SYNCED' });
+    }
+    for (const local of localRows) {
+      if (!map.has(local.id)) {
+        map.set(local.id, local);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  };
+
+  const upsertLocalExpenseStorage = async (item: LocalExpenseItem) => {
+    const allLocal = await StorageService.getItem<LocalExpenseItem[]>(STORAGE_KEYS.EXPENSES_LOCAL, []);
+    const idx = allLocal.findIndex(e => e.id === item.id);
+    if (idx >= 0) {
+      allLocal[idx] = item;
+    } else {
+      allLocal.unshift(item);
+    }
+    await StorageService.setItem(STORAGE_KEYS.EXPENSES_LOCAL, allLocal);
+  };
 
   useEffect(() => {
-    if (SupabaseDbService.isConnected()) {
-      SupabaseDbService.fetchSFCRoutes().then((routes) => {
-        if (routes && routes.length > 0) setSfcList(routes);
-      }).catch(() => {});
+    const loadExpensesAndRoutes = async () => {
       const user = AuthService.getCurrentUser();
-      const code = (user?.employeeCode || '').trim().toUpperCase(); if (!code) return;
-      SupabaseDbService.fetchExpenses(code).then((exps) => {
-        if (exps && exps.length > 0) setExpensesList(exps);
-      }).catch(() => {});
-    }
+      const code = (user?.employeeCode || '').trim().toUpperCase();
+
+      if (code) {
+        const allLocal = await StorageService.getItem<LocalExpenseItem[]>(STORAGE_KEYS.EXPENSES_LOCAL, []);
+        const empLocal = allLocal.filter(e => !e.employeeCode || e.employeeCode.toUpperCase() === code);
+        if (empLocal.length > 0) {
+          setExpensesList(mergeExpensesById([], empLocal));
+        }
+
+        if (SupabaseDbService.isConnected()) {
+          try {
+            const serverExps = await SupabaseDbService.fetchExpenses(code);
+            const merged = mergeExpensesById(
+              (serverExps || []).map((e: any) => ({ ...e, employeeCode: code, syncStatus: 'SYNCED' as const })),
+              empLocal
+            );
+            setExpensesList(merged);
+            const otherLocal = allLocal.filter(e => e.employeeCode && e.employeeCode.toUpperCase() !== code);
+            await StorageService.setItem(STORAGE_KEYS.EXPENSES_LOCAL, [...merged, ...otherLocal]);
+          } catch {}
+        }
+      }
+
+      if (SupabaseDbService.isConnected()) {
+        SupabaseDbService.fetchSFCRoutes().then((routes) => {
+          if (routes && routes.length > 0) setSfcList(routes);
+        }).catch(() => {});
+      }
+    };
+
+    loadExpensesAndRoutes();
   }, []);
+
+  const openAddExpenseModal = () => {
+    draftClaimIdRef.current = `exp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    setExpDate(new Date().toISOString().split('T')[0]);
+    setExpStationType('HQ');
+    setSelectedSfcId(null);
+    setExpRoute('');
+    setExpDistanceKm('0');
+    setExpHotelAmount('0');
+    setExpMiscAmount('0');
+    setExpRemarks('');
+    setAddModalVisible(true);
+  };
+
+  const handleSelectSfcPreset = (sfc: SFCRouteEntry) => {
+    setSelectedSfcId(sfc.id);
+    setExpStationType(sfc.routeType);
+    setExpRoute(`${sfc.fromLocation} -> ${sfc.toLocation}`);
+    setExpDistanceKm(String(sfc.distanceKm));
+  };
+
+  const parsedDistKm = Number(expDistanceKm);
+  const validDistKm = Number.isFinite(parsedDistKm) && parsedDistKm >= 0 ? parsedDistKm : 0;
+  const computedTa = Math.round(validDistKm * NLCL_TA_RATE_PER_KM);
+  const computedDa = NLCL_DA_RATES[expStationType];
+  const parsedHotel = Number(expHotelAmount);
+  const validHotel = Number.isFinite(parsedHotel) && parsedHotel >= 0 ? parsedHotel : 0;
+  const parsedMisc = Number(expMiscAmount);
+  const validMisc = Number.isFinite(parsedMisc) && parsedMisc >= 0 ? parsedMisc : 0;
+  const computedTotal = computedTa + computedDa + validHotel + validMisc;
+
+  const handleSaveExpense = async () => {
+    if (savingExpenseRef.current) return;
+
+    const user = AuthService.getCurrentUser();
+    const code = (user?.employeeCode || '').trim().toUpperCase();
+    if (!code) {
+      Alert.alert('Session Required', 'Unable to identify the logged-in employee.');
+      return;
+    }
+
+    const cleanDate = expDate.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      Alert.alert('Invalid Date', 'Please enter date in YYYY-MM-DD format.');
+      return;
+    }
+
+    const cleanRoute = expRoute.trim();
+    if (!cleanRoute) {
+      Alert.alert('Route Required', 'Please enter a route or select one from the SFC Route presets.');
+      return;
+    }
+
+    if (
+      !Number.isFinite(parsedDistKm) || parsedDistKm < 0 ||
+      !Number.isFinite(parsedHotel) || parsedHotel < 0 ||
+      !Number.isFinite(parsedMisc) || parsedMisc < 0
+    ) {
+      Alert.alert('Invalid Amount', 'Distance, hotel, and misc amounts must be valid non-negative numbers.');
+      return;
+    }
+
+    savingExpenseRef.current = true;
+    setSavingExpense(true);
+
+    try {
+      const claimId = draftClaimIdRef.current || `exp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      draftClaimIdRef.current = claimId;
+
+      const claimPayload = {
+        id: claimId,
+        employeeId: user?.id || code,
+        employeeCode: code,
+        employeeName: user?.name || code,
+        date: cleanDate,
+        route: cleanRoute,
+        routeId: selectedSfcId,
+        distanceKm: Math.round(validDistKm),
+        taAmount: computedTa,
+        daAmount: computedDa,
+        hotelAmount: validHotel,
+        miscAmount: validMisc,
+        totalAmount: computedTotal,
+        status: 'Pending' as const,
+        adminRemark: expRemarks.trim() || undefined,
+        createdAt: new Date().toISOString(),
+      };
+
+      const submitRes = await SupabaseDbService.submitExpenseWithResult(claimPayload);
+
+      if (submitRes.ok) {
+        const syncedItem: LocalExpenseItem = { ...claimPayload, syncStatus: 'SYNCED' };
+        await upsertLocalExpenseStorage(syncedItem);
+        setExpensesList(prev => mergeExpensesById([syncedItem], prev));
+        setAddModalVisible(false);
+        Alert.alert('Expense Submitted', `Daily expense claim of ₹${computedTotal} has been saved.`);
+      } else if (submitRes.isNetworkError) {
+        const pendingItem: LocalExpenseItem = { ...claimPayload, syncStatus: 'PENDING' };
+        await upsertLocalExpenseStorage(pendingItem);
+        await SyncService.enqueue('EXPENSE', pendingItem);
+        setExpensesList(prev => {
+          const withoutCurrent = prev.filter(e => e.id !== pendingItem.id);
+          return [pendingItem, ...withoutCurrent].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+        });
+        setAddModalVisible(false);
+        Alert.alert(
+          'Saved Offline',
+          `You appear to be offline. Expense claim of ₹${computedTotal} was saved locally and queued for sync.`
+        );
+      } else {
+        Alert.alert(
+          'Unable to Save Expense',
+          submitRes.error || 'Server rejected the expense claim. Please verify your inputs and try again.'
+        );
+      }
+    } finally {
+      savingExpenseRef.current = false;
+      setSavingExpense(false);
+    }
+  };
 
   const filteredSFC = sfcList.filter(
     r =>
@@ -786,10 +981,19 @@ export const ExpensesScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
           {/* Action Bar */}
           <View style={styles.exportBar}>
             <Text style={styles.exportBarTitle}>Recent Travel Claims</Text>
-            <TouchableOpacity style={styles.exportPdfBtn} onPress={handleExportPDF}>
-              <Ionicons name="document-text-outline" size={16} color="#ffffff" />
-              <Text style={styles.exportPdfBtnText}>Export PDF</Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <TouchableOpacity
+                style={[styles.exportPdfBtn, { backgroundColor: '#2563EB' }]}
+                onPress={openAddExpenseModal}
+              >
+                <Ionicons name="add-circle-outline" size={16} color="#ffffff" />
+                <Text style={styles.exportPdfBtnText}>+ Add Expense</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.exportPdfBtn} onPress={handleExportPDF}>
+                <Ionicons name="document-text-outline" size={16} color="#ffffff" />
+                <Text style={styles.exportPdfBtnText}>Export PDF</Text>
+              </TouchableOpacity>
+            </View>
           </View>
 
           {expensesList.length === 0 ? (
@@ -801,6 +1005,13 @@ export const ExpensesScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
               <Text style={{ fontSize: 12, color: '#64748B', marginTop: 6, textAlign: 'center', lineHeight: 18 }}>
                 Daily travel allowances (TA/DA) will appear here as field duty shifts and verified route visits are completed.
               </Text>
+              <TouchableOpacity
+                style={[styles.exportPdfBtn, { backgroundColor: '#2563EB', marginTop: 16, paddingHorizontal: 16, paddingVertical: 10 }]}
+                onPress={openAddExpenseModal}
+              >
+                <Ionicons name="add-circle-outline" size={16} color="#ffffff" />
+                <Text style={[styles.exportPdfBtnText, { fontSize: 13 }]}>+ Add Daily Expense</Text>
+              </TouchableOpacity>
             </View>
           ) : (
             expensesList.map(item => (
@@ -814,20 +1025,27 @@ export const ExpensesScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
                     <Text style={styles.expenseDate}>{item.date}</Text>
                     <Text style={styles.expenseRoute}>{item.route}</Text>
                   </View>
-                  <View
-                    style={[
-                      styles.statusPill,
-                      item.status === 'Approved' ? styles.statusApproved : styles.statusUnapproved,
-                    ]}
-                  >
-                    <Text
+                  <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                    <View
                       style={[
-                        styles.statusPillText,
-                        item.status === 'Approved' ? styles.statusApprovedText : styles.statusUnapprovedText,
+                        styles.statusPill,
+                        item.status === 'Approved' ? styles.statusApproved : styles.statusUnapproved,
                       ]}
                     >
-                      {item.status}
-                    </Text>
+                      <Text
+                        style={[
+                          styles.statusPillText,
+                          item.status === 'Approved' ? styles.statusApprovedText : styles.statusUnapprovedText,
+                        ]}
+                      >
+                        {item.status}
+                      </Text>
+                    </View>
+                    {item.syncStatus === 'PENDING' ? (
+                      <Text style={{ fontSize: 10, fontWeight: '700', color: '#D97706' }}>
+                        Pending Sync
+                      </Text>
+                    ) : null}
                   </View>
                 </View>
 
@@ -875,6 +1093,154 @@ export const ExpensesScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
         </ScrollView>
       )}
 
+      {/* Add Daily Expense Modal */}
+      <Modal visible={addModalVisible} transparent animationType="slide">
+        <View style={styles.modalOverlay}>
+          <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', paddingVertical: 20 }}>
+            <View style={styles.modalCard}>
+              <Text style={styles.modalTitle}>+ Add Daily Expense</Text>
+
+              <Text style={styles.modalFieldLabel}>Date (YYYY-MM-DD)</Text>
+              <TextInput
+                style={styles.modalInput}
+                value={expDate}
+                onChangeText={setExpDate}
+                placeholder="2026-11-29"
+              />
+
+              <Text style={styles.modalFieldLabel}>Station Type (NLCL Schedule I(a) DA)</Text>
+              <View style={{ flexDirection: 'row', gap: 6, marginBottom: 10 }}>
+                {(['HQ', 'EX_HQ', 'OUTSTATION'] as const).map(st => {
+                  const active = expStationType === st;
+                  const label = st === 'HQ' ? 'HQ (₹220)' : st === 'EX_HQ' ? 'EX (₹250)' : 'OUT (₹1000)';
+                  return (
+                    <TouchableOpacity
+                      key={st}
+                      onPress={() => setExpStationType(st)}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 8,
+                        borderRadius: 8,
+                        alignItems: 'center',
+                        backgroundColor: active ? '#2563EB' : '#F1F5F9',
+                      }}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: active ? '#FFFFFF' : '#334155' }}>
+                        {label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.modalFieldLabel}>Quick-Pick SFC Route (Optional)</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  {sfcList.slice(0, 10).map(sfc => {
+                    const active = selectedSfcId === sfc.id;
+                    return (
+                      <TouchableOpacity
+                        key={sfc.id}
+                        onPress={() => handleSelectSfcPreset(sfc)}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                          borderRadius: 8,
+                          backgroundColor: active ? '#DBEAFE' : '#F8FAFC',
+                          borderWidth: 1,
+                          borderColor: active ? '#2563EB' : '#E2E8F0',
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: '600', color: active ? '#1D4ED8' : '#334155' }}>
+                          {sfc.toLocation} ({sfc.distanceKm} km)
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </ScrollView>
+
+              <Text style={styles.modalFieldLabel}>Route / Destination</Text>
+              <TextInput
+                style={styles.modalInput}
+                value={expRoute}
+                onChangeText={text => {
+                  setExpRoute(text);
+                  if (selectedSfcId) setSelectedSfcId(null);
+                }}
+                placeholder="e.g. Silchar HQ -> SMCH & Hospital Road"
+              />
+
+              <Text style={styles.modalFieldLabel}>Distance (km) — TA @ ₹3.50/km</Text>
+              <TextInput
+                style={styles.modalInput}
+                value={expDistanceKm}
+                keyboardType="numeric"
+                onChangeText={setExpDistanceKm}
+                placeholder="0"
+              />
+
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalFieldLabel}>Hotel (₹)</Text>
+                  <TextInput
+                    style={styles.modalInput}
+                    value={expHotelAmount}
+                    keyboardType="numeric"
+                    onChangeText={setExpHotelAmount}
+                    placeholder="0"
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalFieldLabel}>Misc (₹)</Text>
+                  <TextInput
+                    style={styles.modalInput}
+                    value={expMiscAmount}
+                    keyboardType="numeric"
+                    onChangeText={setExpMiscAmount}
+                    placeholder="0"
+                  />
+                </View>
+              </View>
+
+              <Text style={styles.modalFieldLabel}>Remarks (Optional)</Text>
+              <TextInput
+                style={styles.modalInput}
+                value={expRemarks}
+                onChangeText={setExpRemarks}
+                placeholder="Field visit / travel notes"
+              />
+
+              <View style={{ backgroundColor: '#F8FAFC', borderRadius: 8, padding: 10, marginBottom: 12, borderWidth: 1, borderColor: '#E2E8F0' }}>
+                <Text style={{ fontSize: 12, color: '#475569' }}>
+                  TA: ₹{computedTa}  •  DA: ₹{computedDa}  •  Hotel/Misc: ₹{validHotel + validMisc}
+                </Text>
+                <Text style={{ fontSize: 15, fontWeight: '800', color: '#2563EB', marginTop: 4 }}>
+                  Total Claim: ₹{computedTotal}
+                </Text>
+              </View>
+
+              <View style={styles.modalBtnRow}>
+                <TouchableOpacity
+                  style={[styles.modalBtn, { backgroundColor: '#94A3B8' }]}
+                  disabled={savingExpense}
+                  onPress={() => setAddModalVisible(false)}
+                >
+                  <Text style={styles.modalBtnText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.modalBtn, { backgroundColor: '#2563EB', opacity: savingExpense ? 0.6 : 1 }]}
+                  disabled={savingExpense}
+                  onPress={handleSaveExpense}
+                >
+                  <Text style={styles.modalBtnText}>{savingExpense ? 'Saving...' : 'Save Claim'}</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </ScrollView>
+        </View>
+      </Modal>
+
       {/* Expense Detail Popup matching Images 26 & 27 */}
       <Modal visible={!!selectedExpense} transparent animationType="fade">
         <View style={styles.modalOverlay}>
@@ -907,6 +1273,18 @@ export const ExpensesScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
                   <Text style={styles.detailLabel}>Daily Allowance (DA):</Text>
                   <Text style={styles.detailValue}>₹{selectedExpense.daAmount}</Text>
                 </View>
+                {selectedExpense.hotelAmount > 0 ? (
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailLabel}>Hotel:</Text>
+                    <Text style={styles.detailValue}>₹{selectedExpense.hotelAmount}</Text>
+                  </View>
+                ) : null}
+                {selectedExpense.miscAmount > 0 ? (
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailLabel}>Misc:</Text>
+                    <Text style={styles.detailValue}>₹{selectedExpense.miscAmount}</Text>
+                  </View>
+                ) : null}
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>Total Amount:</Text>
                   <Text style={[styles.detailValue, { fontWeight: 'bold', color: '#2563EB' }]}>

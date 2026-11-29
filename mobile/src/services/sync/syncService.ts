@@ -123,7 +123,7 @@ export class SyncService {
     let failedCount = 0;
 
     for (const item of queue) {
-      if (item.status === 'SYNCED') continue;
+      if (item.status === 'SYNCED' || (item.entityType === 'EXPENSE' && item.status === 'FAILED')) continue;
 
       item.status = 'SYNCING';
       this.notifyListeners();
@@ -158,6 +158,31 @@ export class SyncService {
           await SupabaseDbService.recordAttendance(item.payload);
         } else if (item.entityType === 'POB_ORDER') {
           await SupabaseDbService.submitOrder(item.payload);
+        } else if (item.entityType === 'EXPENSE') {
+          const expRes = await SupabaseDbService.submitExpenseWithResult(item.payload);
+          if (!expRes.ok) {
+            const isRetryable =
+              expRes.isNetworkError ||
+              (typeof expRes.status === 'number' && expRes.status >= 500 && expRes.status < 600);
+            const errMsg =
+              expRes.error ||
+              (expRes.status ? `Server rejected expense (HTTP ${expRes.status})` : 'Expense sync failed');
+
+            if (isRetryable) {
+              item.payload.syncStatus = 'PENDING';
+              throw new Error(errMsg);
+            }
+
+            // Permanent 4xx / application rejection: mark FAILED immediately, preserve error, do not retry
+            item.payload.syncStatus = 'FAILED';
+            item.payload.lastError = errMsg;
+            item.lastError = errMsg;
+            item.status = 'FAILED';
+            failedCount++;
+            await this.updateLocalExpenseStatus(item.payload.id, 'FAILED', undefined, errMsg);
+            this.notifyListeners();
+            continue;
+          }
         }
 
         // Mark item as synced
@@ -218,9 +243,37 @@ export class SyncService {
           (docs[idx] as any).serverId = serverId;
           await StorageService.setItem(STORAGE_KEYS.DOCTORS_CACHE, docs);
         }
+      } else if (entityType === 'EXPENSE') {
+        await this.updateLocalExpenseStatus(localId, 'SYNCED', serverId);
       }
     } catch (e) {
       console.warn('[SyncService] Failed updating local entity syncStatus', e);
+    }
+  }
+
+  private static async updateLocalExpenseStatus(
+    localId: string,
+    syncStatus: 'SYNCED' | 'FAILED',
+    serverId?: string,
+    lastError?: string
+  ): Promise<void> {
+    try {
+      const exps = await StorageService.getItem<any[]>(STORAGE_KEYS.EXPENSES_LOCAL, []);
+      const idx = exps.findIndex(e => e.id === localId);
+      if (idx >= 0) {
+        exps[idx].syncStatus = syncStatus;
+        if (serverId) {
+          exps[idx].serverId = serverId;
+        }
+        if (lastError) {
+          exps[idx].lastError = lastError;
+        } else if (syncStatus === 'SYNCED') {
+          delete exps[idx].lastError;
+        }
+        await StorageService.setItem(STORAGE_KEYS.EXPENSES_LOCAL, exps);
+      }
+    } catch (e) {
+      console.warn('[SyncService] Failed updating local expense syncStatus', e);
     }
   }
 

@@ -10,6 +10,18 @@ export interface LocationResult {
   timestamp: string;
 }
 
+export type LocationFailureCode =
+  | 'PERMISSION_DENIED'
+  | 'SERVICES_DISABLED'
+  | 'TIMEOUT_OR_UNAVAILABLE'
+  | 'ERROR';
+
+export interface LocationDiagnosticResult {
+  location: LocationResult | null;
+  failureCode?: LocationFailureCode;
+  errorMessage?: string;
+}
+
 export class LocationService {
   /**
    * Checks whether device-level location services / GPS is enabled.
@@ -76,30 +88,40 @@ export class LocationService {
   }
 
   /**
-   * Gets single GPS fix with timeout, accuracy validation,
-   * modern Android fallback, and strict Anti-Mock / Fake GPS hardware verification.
+   * Gets single GPS fix with structured failure diagnostics so callers can
+   * distinguish permission denial, disabled location services, and timeouts.
    */
-  public static async getCurrentLocation(options?: {
+  public static async getCurrentLocationWithDiagnostics(options?: {
     timeoutMs?: number;
     forceFresh?: boolean;
     highAccuracy?: boolean;
-  }): Promise<LocationResult | null> {
+  }): Promise<LocationDiagnosticResult> {
     try {
       console.log('[LOCATION_REQUEST_STARTED] Checking permissions & services...');
       const hasPermission = await this.requestForegroundPermission();
       console.log('[LOCATION_PERMISSION_STATUS]', hasPermission ? 'GRANTED' : 'DENIED');
-      if (!hasPermission) return null;
+      if (!hasPermission) {
+        return {
+          location: null,
+          failureCode: 'PERMISSION_DENIED',
+          errorMessage: 'Location permission denied. Enable location access and tap Retry.',
+        };
+      }
 
       const servicesEnabled = await this.isLocationServicesEnabled();
       console.log('[LOCATION_SERVICES_STATUS]', servicesEnabled ? 'ENABLED' : 'DISABLED');
       if (!servicesEnabled) {
         console.warn('[LocationService] Device location services are turned off.');
-        return null;
+        return {
+          location: null,
+          failureCode: 'SERVICES_DISABLED',
+          errorMessage: 'Device GPS / Location Services are turned off. Turn on Location and tap Retry.',
+        };
       }
 
       const forceFresh = Boolean(options?.forceFresh);
       const useHighAccuracy = Boolean(options?.highAccuracy);
-      const timeoutMs = options?.timeoutMs || 8000;
+      const timeoutMs = options?.timeoutMs || (forceFresh && useHighAccuracy ? 15000 : 8000);
       let loc: Location.LocationObject | null = null;
 
       // 1. Unless forceFresh is requested, check recent accurate OS-cached position first
@@ -139,7 +161,11 @@ export class LocationService {
 
       if (!loc || !loc.coords) {
         console.error('[LOCATION_RESULT] Failed: No location fix available.');
-        return null;
+        return {
+          location: null,
+          failureCode: 'TIMEOUT_OR_UNAVAILABLE',
+          errorMessage: 'GPS fix timed out. Step near a window or open sky and tap Retry.',
+        };
       }
 
       // Detect if the location was supplied by a mock provider (Developer Options / Fake GPS)
@@ -167,11 +193,28 @@ export class LocationService {
       });
       console.log('[LOCATION_ACCURACY]', `±${result.accuracyMeters}m`);
 
-      return result;
+      return { location: result };
     } catch (err) {
       console.error('[LOCATION_RESULT] Failed to acquire current GPS fix:', err);
-      return null;
+      return {
+        location: null,
+        failureCode: 'ERROR',
+        errorMessage: 'Unable to read device GPS. Tap Retry.',
+      };
     }
+  }
+
+  /**
+   * Gets single GPS fix with timeout, accuracy validation,
+   * modern Android fallback, and strict Anti-Mock / Fake GPS hardware verification.
+   */
+  public static async getCurrentLocation(options?: {
+    timeoutMs?: number;
+    forceFresh?: boolean;
+    highAccuracy?: boolean;
+  }): Promise<LocationResult | null> {
+    const res = await this.getCurrentLocationWithDiagnostics(options);
+    return res.location;
   }
 
   /**

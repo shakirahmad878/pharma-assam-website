@@ -2154,8 +2154,15 @@ export class SupabaseDbService {
     return [];
   }
 
-  public static async submitExpense(claim: any): Promise<boolean> {
-    if (!this.isConnected()) return false;
+  public static async submitExpenseWithResult(claim: any): Promise<{
+    ok: boolean;
+    isNetworkError: boolean;
+    status?: number;
+    error?: string;
+  }> {
+    if (!this.isConnected()) {
+      return { ok: false, isNetworkError: true, error: 'Supabase client is not connected (offline).' };
+    }
     try {
       const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/expenses`, {
         method: 'POST',
@@ -2178,14 +2185,32 @@ export class SupabaseDbService {
           admin_remark: claim.adminRemark || null,
           receipt_url: claim.receiptUrl || claim.receipt_url || null,
           receipt_object_key: claim.receiptObjectKey || claim.receipt_object_key || null,
-          created_at: new Date().toISOString(),
+          created_at: claim.createdAt || new Date().toISOString(),
         }),
       });
-      return res.ok;
-    } catch (err) {
+      if (res.ok) {
+        return { ok: true, isNetworkError: false, status: res.status };
+      }
+      let errMsg = `Server rejected expense (HTTP ${res.status})`;
+      try {
+        const errBody = await res.json();
+        if (errBody?.message) errMsg = errBody.message;
+        else if (errBody?.error) errMsg = errBody.error;
+      } catch {}
+      return { ok: false, isNetworkError: false, status: res.status, error: errMsg };
+    } catch (err: any) {
       console.warn('[Supabase] submitExpense error:', err);
-      return false;
+      return {
+        ok: false,
+        isNetworkError: true,
+        error: err?.message || 'Network request failed while submitting expense.',
+      };
     }
+  }
+
+  public static async submitExpense(claim: any): Promise<boolean> {
+    const res = await this.submitExpenseWithResult(claim);
+    return res.ok;
   }
 
   public static async fetchSFCRoutes(): Promise<any[]> {
