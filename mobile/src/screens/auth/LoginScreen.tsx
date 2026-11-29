@@ -18,6 +18,7 @@ import { Input } from '../../components/common/Input';
 import { Button } from '../../components/common/Button';
 import { AuthService } from '../../services/authService';
 import { EmployeeService } from '../../services/employeeService';
+import { LoginScreenCredential } from '../login/LoginScreenCredential';
 
 interface LoginScreenProps {
   onLoginSuccess: () => void;
@@ -348,262 +349,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess, onForg
   };
 
   return (
-    <SafeAreaView style={styles.container}>
-      <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-        {/* Brand Header */}
-        <View style={styles.brandContainer}>
-          <View style={styles.logoBadge}>
-            <Image
-              source={require('../../../assets/icon.png')}
-              style={styles.logoImage}
-              resizeMode="cover"
-            />
-          </View>
-          <Text style={styles.appTitle}>RepPulse</Text>
-          <Text style={styles.appTagline}>Intelligent Pharma Sales Force Automation</Text>
-          <Text style={styles.territoryTag}>Barak Valley Division (Assam)</Text>
-        </View>
-
-        {/* Shift Timings Rule Banner */}
-        <View style={styles.dutyWindowBanner}>
-          <View style={styles.dutyWindowHeader}>
-            <Ionicons name="time-outline" size={16} color="#B45309" />
-            <Text style={styles.dutyWindowTitle}>FIELD DUTY TIMINGS</Text>
-          </View>
-          <Text style={styles.dutyWindowText}>
-            • Morning Login: <Text style={styles.dutyHighlight}>Before 10:30 AM</Text> (Late entry requires RSM approval)
-          </Text>
-          <Text style={styles.dutyWindowText}>
-            • Evening Wrap-up: <Text style={styles.dutyHighlight}>11:59 PM (23:59)</Text> automatic shift logout
-          </Text>
-        </View>
-
-        {/* Login Form Card */}
-        <View style={styles.formCard}>
-          {/* 3 Modes Switcher: PIN vs OTP (1st Time) vs Password */}
-          <View style={styles.modeSwitcher}>
-            <TouchableOpacity
-              style={[styles.modeBtn, authMode === 'PIN' && styles.modeBtnActive]}
-              onPress={() => {
-                setAuthMode('PIN');
-                setErrorMessage('');
-              }}
-            >
-              <Ionicons
-                name="keypad-outline"
-                size={15}
-                color={authMode === 'PIN' ? colors.primary : '#64748B'}
-              />
-              <Text style={[styles.modeBtnText, authMode === 'PIN' && styles.modeBtnTextActive]}>
-                Daily PIN
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.modeBtn, authMode === 'OTP' && styles.modeBtnActive]}
-              onPress={() => {
-                setAuthMode('OTP');
-                setErrorMessage('');
-              }}
-            >
-              <Ionicons
-                name="phone-portrait-outline"
-                size={15}
-                color={authMode === 'OTP' ? colors.primary : '#64748B'}
-              />
-              <Text style={[styles.modeBtnText, authMode === 'OTP' && styles.modeBtnTextActive]}>
-                OTP / 1st Time
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.modeBtn, authMode === 'PASSWORD' && styles.modeBtnActive]}
-              onPress={() => {
-                setAuthMode('PASSWORD');
-                setErrorMessage('');
-              }}
-            >
-              <Ionicons
-                name="lock-closed-outline"
-                size={15}
-                color={authMode === 'PASSWORD' ? colors.primary : '#64748B'}
-              />
-              <Text style={[styles.modeBtnText, authMode === 'PASSWORD' && styles.modeBtnTextActive]}>
-                Password
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          {errorMessage ? (
-            <View style={styles.errorBox}>
-              <Text style={styles.errorBoxText}>{errorMessage}</Text>
-            </View>
-          ) : null}
-
-          {/* MODE 1: DAILY PIN */}
-          {authMode === 'PIN' && (
-            <View>
-              <Input
-                label="Employee ID or Registered Mobile"
-                value={employeeId}
-                onChangeText={setEmployeeId}
-                placeholder="e.g. Employee Code or Registered Mobile"
-                autoCapitalize="none"
-              />
-
-              <Text style={styles.inputLabelSmall}>Daily 4-Digit PIN</Text>
-              <View style={styles.pinInputWrap}>
-                <TextInput
-                  style={styles.bigPinInput}
-                  value={pin}
-                  onChangeText={(val) => {
-                    const cleaned = val.replace(/\D/g, '').slice(0, 4);
-                    setPin(cleaned);
-                    if (cleaned.length === 4) {
-                      setErrorMessage('');
-                    }
-                  }}
-                  placeholder="• • • •"
-                  placeholderTextColor="#CBD5E1"
-                  keyboardType="numeric"
-                  secureTextEntry
-                  maxLength={4}
-                />
-              </View>
-
-              <View style={styles.pinHelperRow}>
-                <TouchableOpacity
-                  onPress={() => {
-                    setTargetEmployeeForPin(employeeId);
-                    setIsFirstTimeSetup(false);
-                    setPinModalVisible(true);
-                  }}
-                >
-                  <Text style={styles.changePinLink}>⚙️ Set / Change PIN</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity onPress={() => setAuthMode('OTP')}>
-                  <Text style={styles.otpSwitchLink}>📲 First time? Login via OTP</Text>
-                </TouchableOpacity>
-              </View>
-
-              <Button
-                title="Sign In to Field Duty"
-                onPress={() => handlePinLogin(false)}
-                loading={loading}
-                variant="primary"
-              />
-            </View>
-          )}
-
-          {/* MODE 2: MOBILE OTP (1ST TIME LOGIN & ACTIVATION) */}
-          {authMode === 'OTP' && (
-            <View>
-              <Input
-                label="Company Registered 10-Digit Mobile Number"
-                value={mobileNumber}
-                onChangeText={(val) => {
-                  setMobileNumber(val.replace(/\D/g, '').slice(0, 10));
-                  setOtpSent(false);
-                }}
-                placeholder="e.g. 9864378424 or 8099139305"
-                keyboardType="phone-pad"
-                maxLength={10}
-              />
-
-              {!otpSent ? (
-                <View style={{ marginTop: spacing.sm }}>
-                  <Button
-                    title="Send Verification OTP"
-                    onPress={handleSendOtp}
-                    loading={loading}
-                    variant="primary"
-                  />
-                  <Text style={styles.otpNoticeText}>
-                    💡 Registered mobile number receives an instant 6-digit OTP code to verify identity and configure personal daily PIN.
-                  </Text>
-                </View>
-              ) : (
-                <View style={{ marginTop: spacing.xs }}>
-                  <View style={styles.otpSentBanner}>
-                    <Ionicons name="checkmark-circle" size={18} color="#16A34A" />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.otpSentBannerText}>
-                        OTP sent to +91 {mobileNumber.slice(-4).padStart(10, '•')}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <Text style={styles.inputLabelSmall}>Enter 6-Digit OTP</Text>
-                  <View style={styles.pinInputWrap}>
-                    <TextInput
-                      style={styles.bigOtpInput}
-                      value={enteredOtp}
-                      onChangeText={(val) => {
-                        const cleaned = val.replace(/\D/g, '').slice(0, 6);
-                        setEnteredOtp(cleaned);
-                      }}
-                      placeholder="• • • • • •"
-                      placeholderTextColor="#CBD5E1"
-                      keyboardType="numeric"
-                      maxLength={6}
-                    />
-                  </View>
-
-                  <Button
-                    title="Verify OTP & Continue"
-                    onPress={handleVerifyOtp}
-                    loading={loading}
-                    variant="primary"
-                  />
-
-                  <View style={styles.otpActionRow}>
-                    <TouchableOpacity onPress={handleSendOtp} disabled={loading}>
-                      <Text style={styles.resendOtpLink}>🔁 Resend Code</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={() => setOtpSent(false)}>
-                      <Text style={styles.changePhoneLink}>✏️ Change Mobile</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              )}
-            </View>
-          )}
-
-          {/* MODE 3: PASSWORD */}
-          {authMode === 'PASSWORD' && (
-            <View>
-              <Input
-                label="Official Email or Employee ID"
-                value={email}
-                onChangeText={setEmail}
-                placeholder="e.g. Employee Code"
-                keyboardType="email-address"
-                autoCapitalize="none"
-              />
-
-              <Input
-                label="Password"
-                value={password}
-                onChangeText={setPassword}
-                placeholder="••••••••"
-                secureTextEntry
-              />
-
-              <TouchableOpacity onPress={onForgotPassword} style={styles.forgotBtn}>
-                <Text style={styles.forgotText}>Forgot Password?</Text>
-              </TouchableOpacity>
-
-              <Button
-                title="Sign In to Field Duty"
-                onPress={() => handlePasswordLogin(false)}
-                loading={loading}
-                variant="primary"
-              />
-            </View>
-          )}
-        </View>
-      </ScrollView>
+    <View style={{ flex: 1, backgroundColor: '#0A1A2B' }}>
+      <LoginScreenCredential
+        credential={employeeId}
+        pin={pin}
+        onChangeCredential={(val) => {
+          setEmployeeId(val);
+          if (errorMessage) setErrorMessage('');
+        }}
+        onChangePin={(val) => {
+          const cleaned = val.replace(/\D/g, '').slice(0, 4);
+          setPin(cleaned);
+          if (cleaned.length === 4) {
+            setErrorMessage('');
+          }
+        }}
+        onSubmit={() => handlePinLogin(false)}
+        loading={loading}
+        errorMessage={errorMessage}
+      />
 
       {/* Set / Change PIN Modal */}
       <Modal visible={pinModalVisible} transparent animationType="slide">
@@ -829,7 +593,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess, onForg
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+    </View>
   );
 };
 
