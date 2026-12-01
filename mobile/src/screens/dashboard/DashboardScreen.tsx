@@ -17,6 +17,7 @@ import { RouteService } from '../../services/routeService';
 import { SyncService } from '../../services/sync/syncService';
 import { AttendanceService } from '../../services/attendanceService';
 import { SupabaseDbService } from '../../services/supabase/supabaseDbService';
+import { TourPlanComplianceService, TourPlanComplianceResult } from '../../services/tourPlanComplianceService';
 import { SyncStatusBar } from '../../components/common/SyncStatusBar';
 import { UserProfile, RoutePlan, MTPDayPlan } from '../../types';
 
@@ -36,6 +37,9 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const [punchInTime, setPunchInTime] = useState<string | null>('10:14 AM');
   const [refreshing, setRefreshing] = useState(false);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState<number>(0);
+  const [tourCompliance, setTourCompliance] = useState<TourPlanComplianceResult | null>(
+    TourPlanComplianceService.getLatestStatus()
+  );
 
   const loadDashboardData = async () => {
     const usr = AuthService.getCurrentUser();
@@ -51,6 +55,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       setPunchInTime(att.punchInTime);
     }
 
+    try {
+      const compliance = await TourPlanComplianceService.checkCompliance();
+      setTourCompliance(compliance);
+    } catch {}
+
     if (usr?.role === 'REGIONAL_MANAGER' || usr?.role === 'SUPER_ADMIN' || usr?.role === 'AREA_MANAGER') {
       try {
         const pending = await SupabaseDbService.getPendingLateLoginRequests();
@@ -60,8 +69,27 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   };
 
   useEffect(() => {
+    const unsub = TourPlanComplianceService.subscribe(setTourCompliance);
     loadDashboardData();
+    return unsub;
   }, []);
+
+  const verifyNotLockedBeforeWork = async (): Promise<boolean> => {
+    const latest = await TourPlanComplianceService.checkCompliance();
+    setTourCompliance(latest);
+    if (latest.isLocked) {
+      Alert.alert(
+        'Work Access Locked 🔒',
+        latest.message,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Submit Tour Plan', onPress: () => onNavigate('TOUR_PLAN') },
+        ]
+      );
+      return false;
+    }
+    return true;
+  };
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -69,14 +97,26 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     setRefreshing(false);
   };
 
-  const handleTilePress = (screen: string) => {
+  const handleTilePress = async (screen: string) => {
+    const fieldWorkScreens = ['DOCTORS', 'FIRMS', 'VISITS', 'ORDERS', 'ATTENDANCE'];
+    if (fieldWorkScreens.includes(screen) && tourCompliance?.isLocked) {
+      const ok = await verifyNotLockedBeforeWork();
+      if (!ok) return;
+    }
+
     if (user?.role === 'MEDICAL_REP' && !isWorking) {
       Alert.alert(
         'Duty Shift Required ⚠️',
         'Please tap "Start Working" first to capture your selfie and select your designated route before conducting field visits.',
         [
           { text: 'Cancel', style: 'cancel' },
-          { text: 'Start Working Now', onPress: () => onNavigate('ATTENDANCE') }
+          {
+            text: 'Start Working Now',
+            onPress: async () => {
+              const ok = await verifyNotLockedBeforeWork();
+              if (ok) onNavigate('ATTENDANCE');
+            },
+          },
         ]
       );
       return;
@@ -102,7 +142,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         ]
       );
     } else {
-      onNavigate('ATTENDANCE');
+      const ok = await verifyNotLockedBeforeWork();
+      if (ok) {
+        onNavigate('ATTENDANCE');
+      }
     }
   };
 
@@ -155,6 +198,84 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
 
       {/* Offline Sync Status & Quick Sync Bar */}
       <SyncStatusBar onOpenSyncCenter={() => onNavigate('SYNC_CENTER')} />
+
+      {/* Tour Plan Compliance Banner */}
+      {tourCompliance && tourCompliance.state !== 'COMPLIANT' ? (
+        <View
+          style={{
+            marginHorizontal: 14,
+            marginTop: 10,
+            padding: 12,
+            borderRadius: 10,
+            backgroundColor:
+              tourCompliance.isLocked || tourCompliance.state === 'OVERDUE' || tourCompliance.state === 'FINAL_DEADLINE'
+                ? '#FEF2F2'
+                : '#FFFBEB',
+            borderWidth: 1,
+            borderColor:
+              tourCompliance.isLocked || tourCompliance.state === 'OVERDUE' || tourCompliance.state === 'FINAL_DEADLINE'
+                ? '#FCA5A5'
+                : '#FCD34D',
+          }}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Ionicons
+              name={tourCompliance.isLocked ? 'lock-closed' : 'calendar-outline'}
+              size={20}
+              color={
+                tourCompliance.isLocked || tourCompliance.state === 'OVERDUE' || tourCompliance.state === 'FINAL_DEADLINE'
+                  ? '#DC2626'
+                  : '#B45309'
+              }
+            />
+            <Text
+              style={{
+                flex: 1,
+                fontSize: 13,
+                fontWeight: '800',
+                color:
+                  tourCompliance.isLocked || tourCompliance.state === 'OVERDUE' || tourCompliance.state === 'FINAL_DEADLINE'
+                    ? '#991B1B'
+                    : '#92400E',
+              }}
+            >
+              {tourCompliance.title}
+            </Text>
+          </View>
+          <Text
+            style={{
+              fontSize: 12,
+              marginTop: 4,
+              lineHeight: 17,
+              color:
+                tourCompliance.isLocked || tourCompliance.state === 'OVERDUE' || tourCompliance.state === 'FINAL_DEADLINE'
+                  ? '#7F1D1D'
+                  : '#78350F',
+            }}
+          >
+            {tourCompliance.message}
+          </Text>
+          <TouchableOpacity
+            onPress={() => onNavigate('TOUR_PLAN')}
+            activeOpacity={0.85}
+            style={{
+              marginTop: 10,
+              alignSelf: 'flex-start',
+              backgroundColor:
+                tourCompliance.isLocked || tourCompliance.state === 'OVERDUE' || tourCompliance.state === 'FINAL_DEADLINE'
+                  ? '#DC2626'
+                  : '#2563EB',
+              paddingHorizontal: 14,
+              paddingVertical: 8,
+              borderRadius: 8,
+            }}
+          >
+            <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>
+              {tourCompliance.ctaLabel}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       {/* Mandatory Start Working Alert Banner for MR */}
       {user?.role === 'MEDICAL_REP' && !isWorking ? (
@@ -219,6 +340,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             onPress={() => onNavigate('TOUR_PLAN')}
             activeOpacity={0.75}
           >
+            {tourCompliance?.requiresAction && (
+              <View style={styles.tileBadgeContainer}>
+                <Text style={styles.tileBadgeText}>!</Text>
+              </View>
+            )}
             <Ionicons name="calendar-outline" size={32} color="#FFFFFF" />
             <Text style={styles.tileTitle}>CALENDAR</Text>
           </TouchableOpacity>
@@ -291,6 +417,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             onPress={() => onNavigate('NOTIFICATIONS')}
             activeOpacity={0.75}
           >
+            {tourCompliance?.requiresAction && (
+              <View style={styles.tileBadgeContainer}>
+                <Text style={styles.tileBadgeText}>!</Text>
+              </View>
+            )}
             <Ionicons name="notifications-outline" size={32} color="#FFFFFF" />
             <Text style={styles.tileTitle}>NOTIFICATIONS</Text>
           </TouchableOpacity>

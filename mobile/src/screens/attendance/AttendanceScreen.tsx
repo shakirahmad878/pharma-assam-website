@@ -23,6 +23,7 @@ import { Button } from '../../components/common/Button';
 import { LocationService, LocationResult } from '../../services/location/locationService';
 import { AttendanceService } from '../../services/attendanceService';
 import { AuthService } from '../../services/authService';
+import { TourPlanComplianceService } from '../../services/tourPlanComplianceService';
 import { RouteService } from '../../services/routeService';
 import { RoutePlan, AttendanceRecord, WorkingRouteCategory, UserProfile } from '../../types';
 import { SupabaseDbService } from '../../services/supabase/supabaseDbService';
@@ -321,6 +322,19 @@ export const AttendanceScreen: React.FC<AttendanceScreenProps> = ({ onBack, isMa
     console.log('[START_WORK_INITIATED] Starting attendance check...');
     const currentUser = AuthService.getCurrentUser();
     console.log('[AUTH_STATUS]', currentUser ? `Authenticated as ${currentUser.role} (${currentUser.employeeCode})` : 'UNAUTHENTICATED');
+
+    const compliance = await TourPlanComplianceService.checkCompliance();
+    if (compliance.isLocked) {
+      Alert.alert(
+        'Work Access Locked 🔒',
+        compliance.message,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Submit Tour Plan', onPress: onBack },
+        ]
+      );
+      return;
+    }
 
     if (!selfieUri) {
       Alert.alert('Selfie Required', 'Please take an attendance selfie with front camera before punching in.');

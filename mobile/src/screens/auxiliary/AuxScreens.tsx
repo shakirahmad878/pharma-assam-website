@@ -44,6 +44,7 @@ import { DoctorService } from '../../services/doctorService';
 import { VisitService } from '../../services/visitService';
 import { StorageService, STORAGE_KEYS } from '../../services/storageService';
 import { SyncService } from '../../services/sync/syncService';
+import { TourPlanComplianceService, TourPlanComplianceResult } from '../../services/tourPlanComplianceService';
 import { TourPlanRescheduleRequest } from '../../types';
 
 const { width } = Dimensions.get('window');
@@ -63,7 +64,7 @@ export const AuxScreen: React.FC<AuxScreenProps> = ({ onBack, type = 'EXPENSES',
   if (type === 'BUSINESS_PLAN') return <BusinessPlanningScreen onBack={onBack} />;
   if (type === 'REPORTS') return <ReportsHubScreen onBack={onBack} />;
   if (type === 'MONTHLY_SUMMARY') return <MonthlySummaryScreen onBack={onBack} />;
-  if (type === 'NOTIFICATIONS') return <NotificationsScreen onBack={onBack} />;
+  if (type === 'NOTIFICATIONS') return <NotificationsScreen onBack={onBack} onNavigate={onNavigate} />;
   if (type === 'FILES') return <FilesScreen onBack={onBack} />;
   return <ExpensesScreen onBack={onBack} />;
 };
@@ -292,6 +293,7 @@ export const TourPlanScreen: React.FC<{ onBack: () => void; onNavigate?: (s: str
       });
     }
     await loadTourData();
+    await TourPlanComplianceService.checkCompliance();
     setCreateModalVisible(false);
     Alert.alert(
       'Tour Plan Created ✅',
@@ -2624,22 +2626,67 @@ export const ReportsHubScreen: React.FC<{ onBack: () => void }> = ({ onBack }) =
 /* =========================================================================================
    8. NOTIFICATIONS & FILES SCREENS
    ========================================================================================= */
-export const NotificationsScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => (
-  <SafeAreaView style={styles.container}>
-    <Header title="Notifications" subtitle="HQ Broadcasts & Circulars" showBack onBack={onBack} />
-    <ScrollView contentContainerStyle={styles.scrollContent}>
-      <Card>
-        <View style={styles.notifRow}>
-          <Ionicons name="megaphone-outline" size={20} color="#2563EB" />
-          <Text style={styles.notifTitle}>New Incentive Scheme Active for Barak Valley</Text>
-        </View>
-        <Text style={styles.notifSub}>
-          Special Q3 rewards on CardioPulse & CefoPulse-CV prescriptions in Silchar, Hailakandi & Karimganj.
-        </Text>
-      </Card>
-    </ScrollView>
-  </SafeAreaView>
-);
+export const NotificationsScreen: React.FC<{ onBack: () => void; onNavigate?: (s: string, p?: any) => void }> = ({
+  onBack,
+  onNavigate,
+}) => {
+  const [compliance, setCompliance] = useState<TourPlanComplianceResult | null>(
+    TourPlanComplianceService.getLatestStatus()
+  );
+
+  useEffect(() => {
+    const unsub = TourPlanComplianceService.subscribe(setCompliance);
+    TourPlanComplianceService.checkCompliance().catch(() => {});
+    return unsub;
+  }, []);
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <Header title="Notifications" subtitle="HQ Broadcasts & Circulars" showBack onBack={onBack} />
+      <ScrollView contentContainerStyle={styles.scrollContent}>
+        {compliance && compliance.state !== 'COMPLIANT' ? (
+          <Card>
+            <View style={styles.notifRow}>
+              <Ionicons
+                name={compliance.isLocked ? 'lock-closed' : 'alert-circle-outline'}
+                size={20}
+                color={compliance.isLocked || compliance.state === 'OVERDUE' || compliance.state === 'FINAL_DEADLINE' ? '#DC2626' : '#D97706'}
+              />
+              <Text style={styles.notifTitle}>{compliance.title}</Text>
+            </View>
+            <Text style={styles.notifSub}>{compliance.message}</Text>
+            {onNavigate ? (
+              <TouchableOpacity
+                onPress={() => onNavigate('TOUR_PLAN')}
+                style={{
+                  marginTop: 10,
+                  alignSelf: 'flex-start',
+                  backgroundColor: compliance.isLocked ? '#DC2626' : '#2563EB',
+                  paddingHorizontal: 14,
+                  paddingVertical: 8,
+                  borderRadius: 8,
+                }}
+              >
+                <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>
+                  {compliance.ctaLabel}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </Card>
+        ) : null}
+        <Card>
+          <View style={styles.notifRow}>
+            <Ionicons name="megaphone-outline" size={20} color="#2563EB" />
+            <Text style={styles.notifTitle}>New Incentive Scheme Active for Barak Valley</Text>
+          </View>
+          <Text style={styles.notifSub}>
+            Special Q3 rewards on CardioPulse & CefoPulse-CV prescriptions in Silchar, Hailakandi & Karimganj.
+          </Text>
+        </Card>
+      </ScrollView>
+    </SafeAreaView>
+  );
+};
 
 export const FilesScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => (
   <SafeAreaView style={styles.container}>

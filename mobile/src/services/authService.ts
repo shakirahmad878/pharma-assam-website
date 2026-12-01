@@ -517,6 +517,12 @@ export class AuthService {
 
     session.token = token;
     this.currentUser = session;
+    Promise.resolve().then(() => {
+      try {
+        const { TourPlanComplianceService } = require('./tourPlanComplianceService');
+        TourPlanComplianceService.checkCompliance().catch(() => {});
+      } catch {}
+    });
     return session;
   }
 

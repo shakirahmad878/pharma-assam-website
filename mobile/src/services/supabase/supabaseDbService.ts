@@ -2025,6 +2025,52 @@ export class SupabaseDbService {
     return await StorageService.getItem<Record<string, any>>(tourPlansKey, {});
   }
 
+  public static async checkMyTourPlanCompliance(): Promise<{
+    ok: boolean;
+    isNetworkError: boolean;
+    data?: {
+      authenticated: boolean;
+      employee_code?: string;
+      server_date?: string;
+      server_day?: number;
+      current_month?: number;
+      current_year?: number;
+      target_month?: number;
+      target_year?: number;
+      has_plan?: boolean;
+      state?: string;
+      is_locked?: boolean;
+      error?: string;
+    };
+    error?: string;
+  }> {
+    if (!this.isConnected()) {
+      return { ok: false, isNetworkError: true, error: 'Offline' };
+    }
+    try {
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/rpc/check_my_tour_plan_compliance`, {
+        method: 'POST',
+        headers: await this.getHeaders(),
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        return { ok: true, isNetworkError: false, data };
+      }
+      return {
+        ok: false,
+        isNetworkError: false,
+        error: `Compliance RPC failed (HTTP ${res.status})`,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        isNetworkError: true,
+        error: err?.message || 'Network error while verifying tour plan compliance.',
+      };
+    }
+  }
+
   public static async saveTourDayPlan(plan: {
     employeeId: string;
     employeeCode: string;
