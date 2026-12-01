@@ -146,6 +146,16 @@ export const DoctorDetailsScreen: React.FC<DoctorDetailsScreenProps> = ({
 
   const loadDoctor = async () => {
     const doc = await DoctorService.getDoctorById(doctorId);
+    const activeUser = AuthService.getCurrentUser();
+    if (
+      doc &&
+      activeUser &&
+      !DivisionService.isManager(activeUser) &&
+      !DivisionService.isDoctorAssignedToOrOwnedByEmployee(doc, activeUser)
+    ) {
+      setDoctor(null);
+      return;
+    }
     setDoctor(doc);
     if (doc) {
       checkGeofence(doc);

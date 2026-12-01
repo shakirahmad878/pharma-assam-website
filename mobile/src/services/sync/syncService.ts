@@ -236,12 +236,13 @@ export class SyncService {
           await StorageService.setItem(STORAGE_KEYS.ATTENDANCE_LOCAL, atts);
         }
       } else if (entityType === 'DOCTOR' || entityType === 'DOCTOR_UPDATE') {
-        const docs = await StorageService.getItem<Doctor[]>(STORAGE_KEYS.DOCTORS_CACHE, []);
+        const cacheKey = SupabaseDbService.getDoctorsCacheKey();
+        const docs = await StorageService.getItem<Doctor[]>(cacheKey, []);
         const idx = docs.findIndex(d => d.id === localId);
         if (idx >= 0) {
           (docs[idx] as any).syncStatus = 'SYNCED';
           (docs[idx] as any).serverId = serverId;
-          await StorageService.setItem(STORAGE_KEYS.DOCTORS_CACHE, docs);
+          await StorageService.setItem(cacheKey, docs);
         }
       } else if (entityType === 'EXPENSE') {
         await this.updateLocalExpenseStatus(localId, 'SYNCED', serverId);

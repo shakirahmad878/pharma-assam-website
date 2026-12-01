@@ -101,7 +101,8 @@ export class RecoveryService {
   // ==========================================
   private static async recoverDoctors(report: RecoveryItemReport[], defaultEmpId: string): Promise<void> {
     try {
-      const doctors = await StorageService.getItem<Doctor[]>(STORAGE_KEYS.DOCTORS_CACHE, []);
+      const cacheKey = SupabaseDbService.getDoctorsCacheKey();
+      const doctors = await StorageService.getItem<Doctor[]>(cacheKey, []);
       const queue = await StorageService.getItem<SyncQueueItem[]>(STORAGE_KEYS.OFFLINE_SYNC_QUEUE, []);
       const queuedDocs = queue.filter(q => q.entityType === 'DOCTOR').map(q => q.payload as Doctor);
 
@@ -180,7 +181,7 @@ export class RecoveryService {
 
               // Mark in local cache as synced
               (doc as any).syncStatus = 'SYNCED';
-              await StorageService.setItem(STORAGE_KEYS.DOCTORS_CACHE, Array.from(allLocalDocsMap.values()));
+              await StorageService.setItem(cacheKey, Array.from(allLocalDocsMap.values()));
               continue;
             }
           }

@@ -1,27 +1,35 @@
 import { SyncService } from './sync/syncService';
 import { Doctor } from '../types';
-import { StorageService, STORAGE_KEYS } from './storageService';
+import { StorageService } from './storageService';
 import { SupabaseDbService, DoctorDeletionRequest } from './supabase/supabaseDbService';
+import { AuthService } from './authService';
+import { DivisionService } from './divisionService';
 
 export { DoctorDeletionRequest };
 
 export class DoctorService {
   public static async getDoctors(): Promise<Doctor[]> {
+    const currentUser = AuthService.getCurrentUser();
+    if (!currentUser) return [];
+
     if (SupabaseDbService.isConnected()) {
       try {
         const docs = await SupabaseDbService.fetchDoctors();
-        if (docs && docs.length > 0) {
+        if (docs) {
           return docs;
         }
       } catch (err) {
         console.warn('[DoctorService] Supabase fetch error, using local cache:', err);
       }
     }
-    return await StorageService.getItem<Doctor[]>(STORAGE_KEYS.DOCTORS_CACHE, []);
+    const cached = await StorageService.getItem<Doctor[]>(SupabaseDbService.getDoctorsCacheKey(currentUser), []);
+    return DivisionService.isManager(currentUser)
+      ? cached
+      : cached.filter((d) => DivisionService.isDoctorAssignedToOrOwnedByEmployee(d, currentUser));
   }
 
   public static async clearAllDoctors(): Promise<void> {
-    await StorageService.setItem(STORAGE_KEYS.DOCTORS_CACHE, []);
+    await StorageService.setItem(SupabaseDbService.getDoctorsCacheKey(), []);
   }
 
   public static async getDoctorById(id: string): Promise<Doctor | null> {
@@ -50,6 +58,12 @@ export class DoctorService {
   }
 
   public static async addDoctor(newDoc: Partial<Doctor>): Promise<Doctor> {
+    const currentUser = AuthService.getCurrentUser();
+    const isManager = DivisionService.isManager(currentUser);
+    const canonicalEmpId =
+      currentUser?.id ||
+      (currentUser?.employeeCode ? `usr-${currentUser.employeeCode.toLowerCase()}` : undefined);
+
     const doc: Doctor = {
       id: 'doc-barak-' + Date.now(),
       name: newDoc.name || 'New Doctor',
@@ -69,9 +83,11 @@ export class DoctorService {
       completedVisitsThisMonth: 0,
       todayVisitStatus: 'PENDING',
       isAssignedToMe: true,
-      assignedToEmployeeId: newDoc.assignedToEmployeeId,
-      assignedToEmployeeName: newDoc.assignedToEmployeeName,
-      createdBy: newDoc.createdBy,
+      assignedToEmployeeId: isManager ? (newDoc.assignedToEmployeeId || canonicalEmpId) : canonicalEmpId,
+      assignedToEmployeeName: isManager
+        ? (newDoc.assignedToEmployeeName || currentUser?.name)
+        : currentUser?.name,
+      createdBy: canonicalEmpId,
     };
     let isSynced = false;
     try {

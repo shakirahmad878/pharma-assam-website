@@ -15,6 +15,7 @@ import { getBusinessDateStr } from '../../utils/dateUtils';
 import { determineLocationFreshness, LocationFreshness } from '../../utils/geoUtils';
 import { StorageService, STORAGE_KEYS } from '../storageService';
 import { AuthService } from '../authService';
+import { DivisionService } from '../divisionService';
 
 export interface FirmRecord {
   id: string;
@@ -90,10 +91,26 @@ export class SupabaseDbService {
   // 1. DOCTORS DIRECTORY
   // ==========================================
 
+  public static getDoctorsCacheKey(user?: UserProfile | null): string {
+    const current = user || AuthService.getCurrentUser();
+    const ref = (current?.employeeCode || current?.id || 'anon').trim().toLowerCase();
+    return `${STORAGE_KEYS.DOCTORS_CACHE}_${ref}`;
+  }
+
   public static async fetchDoctors(): Promise<Doctor[]> {
+    const currentUser = AuthService.getCurrentUser();
+    if (!currentUser) {
+      this.lastDoctorsFetchStatus = 'No authenticated user';
+      return [];
+    }
+
+    const cacheKey = this.getDoctorsCacheKey(currentUser);
+    const isManager = DivisionService.isManager(currentUser);
+
     if (!this.isConnected()) {
       this.lastDoctorsFetchStatus = 'Supabase not configured';
-      return await StorageService.getItem<Doctor[]>(STORAGE_KEYS.DOCTORS_CACHE, []);
+      const cached = await StorageService.getItem<Doctor[]>(cacheKey, []);
+      return isManager ? cached : cached.filter((d) => DivisionService.isDoctorAssignedToOrOwnedByEmployee(d, currentUser));
     }
 
     try {
@@ -103,7 +120,24 @@ export class SupabaseDbService {
         throw new Error('Authenticated Supabase session required');
       }
 
-      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/doctors?order=name.asc`, {
+      let url = `${SUPABASE_CONFIG.url}/rest/v1/doctors?order=name.asc`;
+      if (!isManager) {
+        const refs = Array.from(
+          new Set(
+            [
+              currentUser.id,
+              currentUser.employeeCode,
+              currentUser.employeeCode ? `usr-${currentUser.employeeCode.toLowerCase()}` : '',
+            ].filter(Boolean)
+          )
+        );
+        if (refs.length > 0) {
+          const inList = refs.map((r) => encodeURIComponent(r)).join(',');
+          url += `&or=(assigned_employee_id.in.(${inList}),created_by_employee_id.in.(${inList}))`;
+        }
+      }
+
+      const res = await fetch(url, {
         method: 'GET',
         headers: await this.getHeaders(),
       });
@@ -116,7 +150,7 @@ export class SupabaseDbService {
 
       const raw = await res.json();
       this.lastDoctorsFetchStatus = `Token: OK | HTTP ${res.status} | Rows: ${Array.isArray(raw) ? raw.length : 'non-array'}`;
-      const doctors: Doctor[] = raw.map((d: any) => ({
+      const mapped: Doctor[] = raw.map((d: any) => ({
         id: d.id,
         name: d.name,
         specialty: d.specialty || 'General Physician',
@@ -152,20 +186,43 @@ export class SupabaseDbService {
             }] : []),
       }));
 
-      await StorageService.setItem(STORAGE_KEYS.DOCTORS_CACHE, doctors);
+      const doctors = isManager
+        ? mapped
+        : mapped.filter((d) => DivisionService.isDoctorAssignedToOrOwnedByEmployee(d, currentUser));
+
+      await StorageService.setItem(cacheKey, doctors);
       return doctors;
     } catch (err: any) {
       if (!this.lastDoctorsFetchStatus || this.lastDoctorsFetchStatus === 'Not fetched yet') {
         this.lastDoctorsFetchStatus = `Error: ${err?.message || String(err)}`;
       }
       console.warn('[Supabase] fetchDoctors error, using local cache:', err);
-      return await StorageService.getItem<Doctor[]>(STORAGE_KEYS.DOCTORS_CACHE, []);
+      const cached = await StorageService.getItem<Doctor[]>(cacheKey, []);
+      return isManager ? cached : cached.filter((d) => DivisionService.isDoctorAssignedToOrOwnedByEmployee(d, currentUser));
     }
   }
 
   public static async addDoctor(doc: Doctor): Promise<void> {
-    const cached = await StorageService.getItem<Doctor[]>(STORAGE_KEYS.DOCTORS_CACHE, []);
-    await StorageService.setItem(STORAGE_KEYS.DOCTORS_CACHE, [doc, ...cached.filter((d) => d.id !== doc.id)]);
+    const currentUser = AuthService.getCurrentUser();
+    const isManager = DivisionService.isManager(currentUser);
+    const canonicalEmpId =
+      currentUser?.id ||
+      (currentUser?.employeeCode ? `usr-${currentUser.employeeCode.toLowerCase()}` : null);
+
+    const stampedDoc: Doctor = {
+      ...doc,
+      createdBy: canonicalEmpId || doc.createdBy,
+      assignedToEmployeeId: isManager
+        ? (doc.assignedToEmployeeId || canonicalEmpId || undefined)
+        : (canonicalEmpId || doc.assignedToEmployeeId),
+      assignedToEmployeeName: isManager
+        ? (doc.assignedToEmployeeName || currentUser?.name || undefined)
+        : (currentUser?.name || doc.assignedToEmployeeName),
+    };
+
+    const cacheKey = this.getDoctorsCacheKey(currentUser);
+    const cached = await StorageService.getItem<Doctor[]>(cacheKey, []);
+    await StorageService.setItem(cacheKey, [stampedDoc, ...cached.filter((d) => d.id !== stampedDoc.id)]);
 
     if (!this.isConnected()) return;
 
@@ -173,29 +230,29 @@ export class SupabaseDbService {
       method: 'POST',
       headers: { ...(await this.getHeaders()), Prefer: 'resolution=merge-duplicates' },
       body: JSON.stringify({
-        id: doc.id,
-        name: doc.name,
-        specialty: doc.specialty,
-        qualification: doc.qualification,
-        clinic_name: doc.clinicName,
-        clinic_address: doc.clinicAddress,
-        area: doc.area,
-        district: doc.district,
-        phone: doc.phone,
-        tier: doc.tier,
-        monthly_visit_target: doc.monthlyVisitTarget,
-        completed_visits_this_month: doc.completedVisitsThisMonth || 0,
-        today_visit_status: doc.todayVisitStatus || 'PENDING',
-        last_visit_date: doc.lastVisitDate,
-        route_id: doc.routeId,
-        latitude: doc.latitude,
-        longitude: doc.longitude,
-        geofence_radius_meters: doc.geofenceRadiusMeters || 100,
-        is_assigned_to_me: Boolean(doc.isAssignedToMe),
-        assigned_employee_id: doc.assignedToEmployeeId || null,
-        assigned_employee_name: doc.assignedToEmployeeName || null,
-        created_by_employee_id: doc.createdBy || doc.assignedToEmployeeId || null,
-        clinics: doc.clinics || [],
+        id: stampedDoc.id,
+        name: stampedDoc.name,
+        specialty: stampedDoc.specialty,
+        qualification: stampedDoc.qualification,
+        clinic_name: stampedDoc.clinicName,
+        clinic_address: stampedDoc.clinicAddress,
+        area: stampedDoc.area,
+        district: stampedDoc.district,
+        phone: stampedDoc.phone,
+        tier: stampedDoc.tier,
+        monthly_visit_target: stampedDoc.monthlyVisitTarget,
+        completed_visits_this_month: stampedDoc.completedVisitsThisMonth || 0,
+        today_visit_status: stampedDoc.todayVisitStatus || 'PENDING',
+        last_visit_date: stampedDoc.lastVisitDate,
+        route_id: stampedDoc.routeId,
+        latitude: stampedDoc.latitude,
+        longitude: stampedDoc.longitude,
+        geofence_radius_meters: stampedDoc.geofenceRadiusMeters || 100,
+        is_assigned_to_me: Boolean(stampedDoc.isAssignedToMe),
+        assigned_employee_id: stampedDoc.assignedToEmployeeId || null,
+        assigned_employee_name: stampedDoc.assignedToEmployeeName || null,
+        created_by_employee_id: stampedDoc.createdBy || null,
+        clinics: stampedDoc.clinics || [],
         updated_at: new Date().toISOString(),
       }),
     });
@@ -208,9 +265,10 @@ export class SupabaseDbService {
   }
 
   public static async updateDoctor(id: string, updates: Partial<Doctor>): Promise<void> {
-    const cached = await StorageService.getItem<Doctor[]>(STORAGE_KEYS.DOCTORS_CACHE, []);
+    const cacheKey = this.getDoctorsCacheKey();
+    const cached = await StorageService.getItem<Doctor[]>(cacheKey, []);
     const updated = cached.map((d) => (d.id === id ? { ...d, ...updates } : d));
-    await StorageService.setItem(STORAGE_KEYS.DOCTORS_CACHE, updated);
+    await StorageService.setItem(cacheKey, updated);
 
     if (!this.isConnected()) return;
 
@@ -251,8 +309,9 @@ export class SupabaseDbService {
   }
 
   public static async deleteDoctor(id: string): Promise<void> {
-    const cached = await StorageService.getItem<Doctor[]>(STORAGE_KEYS.DOCTORS_CACHE, []);
-    await StorageService.setItem(STORAGE_KEYS.DOCTORS_CACHE, cached.filter((d) => d.id !== id));
+    const cacheKey = this.getDoctorsCacheKey();
+    const cached = await StorageService.getItem<Doctor[]>(cacheKey, []);
+    await StorageService.setItem(cacheKey, cached.filter((d) => d.id !== id));
 
     if (!this.isConnected()) return;
 

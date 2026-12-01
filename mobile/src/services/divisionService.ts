@@ -119,29 +119,19 @@ export class DivisionService {
     if (!user) return false;
     const userCode = (user.employeeCode || '').trim().toUpperCase();
     const userId = (user.id || '').trim().toLowerCase();
-    const userName = (user.name || '').trim().toLowerCase();
 
-    const assignedId = (doc.assignedToEmployeeId || '').trim();
-    const assignedName = (doc.assignedToEmployeeName || '').trim().toLowerCase();
+    const matchesRef = (ref?: string | null): boolean => {
+      const clean = (ref || '').trim();
+      if (!clean) return false;
+      const upper = clean.toUpperCase();
+      const lower = clean.toLowerCase();
+      if (userId && lower === userId) return true;
+      if (userCode && upper === userCode) return true;
+      if (userCode && lower === `usr-${userCode.toLowerCase()}`) return true;
+      return false;
+    };
 
-    // 1. Direct ID / Code match (supports employee codes and canonical IDs)
-    if (assignedId) {
-      const cleanAssigned = assignedId.toUpperCase();
-      if (cleanAssigned === userCode || assignedId.toLowerCase() === userId) return true;
-      if (cleanAssigned.includes(userCode) || userCode.includes(cleanAssigned.replace(/^USR-/, ''))) return true;
-    }
-
-    // 2. Name match (if assigned by name)
-    if (assignedName && (assignedName === userName || assignedName.includes(userName.split(' ')[0]))) {
-      return true;
-    }
-
-    // 3. Created by user or assigned to me
-    if (doc.createdBy && (doc.createdBy.toUpperCase() === userCode || doc.createdBy.toLowerCase() === userId)) {
-      return true;
-    }
-
-    return Boolean(doc.isAssignedToMe);
+    return matchesRef(doc.assignedToEmployeeId) || matchesRef(doc.createdBy);
   }
 
   public static filterDoctorsByDivision(
@@ -151,14 +141,13 @@ export class DivisionService {
   ): Doctor[] {
     if (!doctors) return [];
 
-    // If user is MR:
-    // Any doctor assigned to or created by this MR MUST ALWAYS be visible in their profile,
-    // regardless of whether located at HQ, Ex-Station, Outstation, or any other district.
+    // For MR users: strictly enforce doctor ownership (never expose another MR's doctors)
+    // and respect the employee's assigned division(s).
     if (!this.isManager(user)) {
       const allowedDivs = this.getUserAllowedDivisions(user);
       return doctors.filter((doc) => {
-        if (this.isDoctorAssignedToOrOwnedByEmployee(doc, user)) {
-          return true;
+        if (!this.isDoctorAssignedToOrOwnedByEmployee(doc, user)) {
+          return false;
         }
         if (selectedDivision !== 'ALL' && allowedDivs.includes(selectedDivision)) {
           return this.matchesDivision(doc.district, doc.area, selectedDivision);
