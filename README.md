@@ -108,3 +108,4 @@ eas build -p android --profile production
 - [`SECURITY_AUDIT.md`](./SECURITY_AUDIT.md) - Security & Privacy Audit
 - [`PLAY_STORE_LISTING.md`](./PLAY_STORE_LISTING.md) - Google Play Store Assets & Data Safety
 - [`PRIVACY_POLICY.md`](./PRIVACY_POLICY.md) - Production Privacy Policy
+- Deployment: Cloudflare Workers (`pharma-assam-website`) auto-deploy check on `master` (2026-12-02)
