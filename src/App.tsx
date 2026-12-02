@@ -12,9 +12,6 @@ import {
   DCRRecord, 
   TourPlanItem 
 } from './types';
-import { 
-  INITIAL_TELEMETRY_LOGS 
-} from './data/mockData';
 import { AuthService } from './services/authService';
 import { StorageService } from './services/storageService';
 import { SupabaseService } from './services/supabaseService';
@@ -80,12 +77,12 @@ export default function App() {
   const [territories, setTerritories] = useState<Territory[]>(() => StorageService.getTerritories());
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() => StorageService.getAuditLogs());
 
-  // Field Telemetry & Reports State
-  const [telemetryLogs, setTelemetryLogs] = useState<LocationTelemetryPoint[]>(INITIAL_TELEMETRY_LOGS);
+  // Field Telemetry & Reports State (Live from Supabase)
+  const [telemetryLogs, setTelemetryLogs] = useState<LocationTelemetryPoint[]>([]);
   const [dcrLogs, setDcrLogs] = useState<DCRRecord[]>(() => StorageService.getDCRLogs());
 
   // Tour Plans & Planned Visits State
-  const [tourPlans, setTourPlans] = useState<TourPlanItem[]>(() => StorageService.getTourPlans());
+  const [tourPlans, setTourPlans] = useState<TourPlanItem[]>([]);
   const [plannedVisits, setPlannedVisits] = useState<string[]>(() => StorageService.getPlannedVisits());
   
   const [isSimulatingPing, setIsSimulatingPing] = useState(false);
@@ -183,6 +180,21 @@ export default function App() {
       }
     });
 
+    // 7. Subscribe to live Location Telemetry from Cloud
+    const unsubTelemetry = SupabaseService.subscribeLocationTelemetry((cloudTelemetry) => {
+      if (Array.isArray(cloudTelemetry)) {
+        setTelemetryLogs(cloudTelemetry);
+      }
+    });
+
+    // 8. Subscribe to live Tour Plans from Cloud
+    const unsubTourPlans = SupabaseService.subscribeTourPlans((cloudPlans) => {
+      if (Array.isArray(cloudPlans)) {
+        setTourPlans(cloudPlans);
+        StorageService.saveTourPlans(cloudPlans);
+      }
+    });
+
     // Initial check: if cloud has no doctors, seed local baseline to cloud
     SupabaseService.fetchDoctors().then((existingCloudDocs) => {
       if (!existingCloudDocs || existingCloudDocs.length === 0) {
@@ -210,6 +222,8 @@ export default function App() {
       unsubTerritories();
       unsubUsers();
       unsubDCR();
+      unsubTelemetry();
+      unsubTourPlans();
     };
   }, []);
 
@@ -548,12 +562,13 @@ export default function App() {
   };
 
   // Tour plan status update
-  const handleUpdateTourPlanStatus = (id: string, newStatus: 'APPROVED' | 'REJECTED', comments?: string) => {
+  const handleUpdateTourPlanStatus = async (id: string, newStatus: 'APPROVED' | 'REJECTED', comments?: string) => {
     setTourPlans(prev => {
       const updated = prev.map(tp => tp.id === id ? { ...tp, status: newStatus, approvalComments: comments } : tp);
       StorageService.saveTourPlans(updated);
       return updated;
     });
+    await SupabaseService.updateTourPlanStatus(id, newStatus, comments, currentUser?.name || currentUser?.employeeCode);
   };
 
   // 15-Minute Background Telemetry Simulator

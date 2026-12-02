@@ -167,7 +167,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         </div>
 
         {/* Global Tab Navigation */}
-        <div className="flex items-center gap-2 mt-6 pt-4 border-t border-[#DCE4EB] overflow-x-auto">
+        <div className="flex flex-wrap items-center gap-2 mt-6 pt-4 border-t border-[#DCE4EB]">
           <button
             onClick={() => setActiveAdminTab('overview')}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${

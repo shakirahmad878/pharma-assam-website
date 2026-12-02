@@ -11,7 +11,7 @@
  */
 
 import { SUPABASE_CONFIG, isSupabaseConfigured } from '../config/supabase';
-import { INITIAL_PRODUCTS } from '../data/mockData';
+import { AdminAnnouncementService } from './adminAnnouncementService';
 import {
   Doctor,
   Chemist,
@@ -20,6 +20,10 @@ import {
   Company,
   Territory,
   DCRRecord,
+  LocationTelemetryPoint,
+  TourPlanItem,
+  POBOrder,
+  ExpenseClaim,
   MedicalSpecialty,
   DoctorTier,
   UserRole,
@@ -178,9 +182,10 @@ export function normalizeChemist(raw: any): Chemist {
 
 export class SupabaseService {
   private static getHeaders() {
+    const token = AdminAnnouncementService.getAccessToken();
     return {
       apikey: SUPABASE_CONFIG.apiKey,
-      Authorization: `Bearer ${SUPABASE_CONFIG.apiKey}`,
+      Authorization: `Bearer ${token || SUPABASE_CONFIG.apiKey}`,
       'Content-Type': 'application/json',
       Prefer: 'return=representation',
     };
@@ -512,26 +517,117 @@ export class SupabaseService {
   // ==========================================
 
   public static async fetchProducts(): Promise<Product[]> {
-    return INITIAL_PRODUCTS;
+    if (!this.isConnected()) return [];
+    try {
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/products?order=name.asc`, {
+        method: 'GET',
+        headers: this.getHeaders(),
+      });
+      if (!res.ok) throw new Error(`Supabase error: ${res.status}`);
+      const raw = await res.json();
+      if (!Array.isArray(raw)) return [];
+      return raw.map((p: any) => ({
+        id: p.id,
+        name: p.name || p.brand_name || 'Product',
+        brandName: p.brand_name || p.name || 'Product',
+        genericName: p.generic_name || '',
+        genericComposition: p.generic_name || '',
+        activeMolecules: p.generic_name ? [p.generic_name] : [],
+        category: p.category || 'General',
+        therapeuticSegment: p.division || p.category || 'All Segments',
+        dosageForm: p.formulation || 'Tablet',
+        packSize: p.pack_size || 'Standard',
+        mrp: Number(p.mrp || 0),
+        ptr: Number(p.ptr || 0),
+        pts: Number(p.pts || 0),
+        indication: p.indications || '',
+        clinicalHighlights: Array.isArray(p.key_usp)
+          ? p.key_usp
+          : typeof p.key_usp === 'string' && p.key_usp
+          ? [p.key_usp]
+          : [],
+        imageUrl: '',
+        companyId: 'comp-01',
+        companyName: 'New Life Care Laboratories Pvt. Ltd.',
+      }));
+    } catch (err) {
+      console.warn('[SupabaseService] fetchProducts error:', err);
+      return [];
+    }
   }
 
   public static subscribeProducts(onUpdate: (products: Product[]) => void): () => void {
-    this.fetchProducts().then(p => {
-      if (Array.isArray(p) && p.length > 0) onUpdate(p);
-    }).catch(() => {});
+    this.fetchProducts()
+      .then((p) => {
+        if (Array.isArray(p)) onUpdate(p);
+      })
+      .catch(() => {});
     return () => {};
   }
 
   public static async saveProduct(product: Product): Promise<void> {
-    // Stored locally in StorageService
+    if (!this.isConnected()) return;
+    try {
+      await fetch(`${SUPABASE_CONFIG.url}/rest/v1/products`, {
+        method: 'POST',
+        headers: { ...this.getHeaders(), Prefer: 'resolution=merge-duplicates' },
+        body: JSON.stringify({
+          id: product.id,
+          name: product.name,
+          brand_name: product.brandName || product.name,
+          generic_name: product.genericComposition || product.genericName || '',
+          category: product.category || 'General',
+          formulation: product.dosageForm || 'Tablet',
+          pack_size: product.packSize || 'Standard',
+          mrp: product.mrp || 0,
+          ptr: product.ptr || 0,
+          pts: product.pts || 0,
+          gst_rate: 5,
+          indications: product.indication || '',
+          key_usp: JSON.stringify(product.clinicalHighlights || []),
+          is_active: true,
+          updated_at: new Date().toISOString(),
+        }),
+      });
+    } catch (err) {
+      console.warn('[SupabaseService] saveProduct error:', err);
+    }
   }
 
   public static async updateProduct(id: string, updates: Partial<Product>): Promise<void> {
-    // Stored locally in StorageService
+    if (!this.isConnected()) return;
+    try {
+      const payload: Record<string, any> = { updated_at: new Date().toISOString() };
+      if (updates.name !== undefined) payload.name = updates.name;
+      if (updates.brandName !== undefined) payload.brand_name = updates.brandName;
+      if (updates.genericComposition !== undefined) payload.generic_name = updates.genericComposition;
+      if (updates.category !== undefined) payload.category = updates.category;
+      if (updates.dosageForm !== undefined) payload.formulation = updates.dosageForm;
+      if (updates.packSize !== undefined) payload.pack_size = updates.packSize;
+      if (updates.mrp !== undefined) payload.mrp = updates.mrp;
+      if (updates.ptr !== undefined) payload.ptr = updates.ptr;
+      if (updates.pts !== undefined) payload.pts = updates.pts;
+      if (updates.indication !== undefined) payload.indications = updates.indication;
+      await fetch(`${SUPABASE_CONFIG.url}/rest/v1/products?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: this.getHeaders(),
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      console.warn('[SupabaseService] updateProduct error:', err);
+    }
   }
 
   public static async deleteProduct(id: string): Promise<void> {
-    // Stored locally in StorageService
+    if (!this.isConnected()) return;
+    try {
+      await fetch(`${SUPABASE_CONFIG.url}/rest/v1/products?id=eq.${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: this.getHeaders(),
+      });
+    } catch (err) {
+      console.warn('[SupabaseService] deleteProduct error:', err);
+    }
   }
 
   // ==========================================
@@ -1108,6 +1204,303 @@ export class SupabaseService {
       console.warn('[SupabaseService] fetchSystemAuditLogs error:', err);
     }
     return [];
+  }
+
+  // ==========================================
+  // 8. LIVE LOCATION TELEMETRY
+  // ==========================================
+
+  public static async fetchLocationTelemetry(limit: number = 100): Promise<LocationTelemetryPoint[]> {
+    if (!this.isConnected()) return [];
+    try {
+      const res = await fetch(
+        `${SUPABASE_CONFIG.url}/rest/v1/location_telemetry?order=recorded_at.desc&limit=${limit}`,
+        { method: 'GET', headers: this.getHeaders() }
+      );
+      if (!res.ok) return [];
+      const raw = await res.json();
+      if (!Array.isArray(raw)) return [];
+      return raw.map((r: any) => ({
+        id: r.id,
+        userId: r.employee_id || r.user_id || '',
+        userName: r.employee_id || 'Field Rep',
+        userRole: 'MEDICAL_REP' as UserRole,
+        territoryName: r.source || 'Live GPS Telemetry',
+        latitude: Number(r.latitude),
+        longitude: Number(r.longitude),
+        accuracyMeters: Number(r.accuracy_meters || 0),
+        speedKmh: Math.round(Number(r.speed_mps || 0) * 3.6),
+        batteryPercentage: Number(r.battery_percentage ?? 0),
+        isMockLocation: false,
+        isCharging: false,
+        capturedAt: r.recorded_at || r.received_at || new Date().toISOString(),
+        activityStatus: Number(r.speed_mps || 0) > 0.5 ? 'IN_TRANSIT' : 'IDLE',
+      }));
+    } catch (err) {
+      console.warn('[SupabaseService] fetchLocationTelemetry error:', err);
+      return [];
+    }
+  }
+
+  public static subscribeLocationTelemetry(onUpdate: (logs: LocationTelemetryPoint[]) => void): () => void {
+    this.fetchLocationTelemetry(100)
+      .then((rows) => onUpdate(rows))
+      .catch(() => {});
+    const interval = setInterval(() => {
+      this.fetchLocationTelemetry(100)
+        .then((rows) => onUpdate(rows))
+        .catch(() => {});
+    }, 30000);
+    return () => clearInterval(interval);
+  }
+
+  // ==========================================
+  // 9. TOUR PLANS (MTP)
+  // ==========================================
+
+  public static async fetchTourPlans(): Promise<TourPlanItem[]> {
+    if (!this.isConnected()) return [];
+    try {
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/tour_plans?order=date.desc`, {
+        method: 'GET',
+        headers: this.getHeaders(),
+      });
+      if (!res.ok) return [];
+      const raw = await res.json();
+      if (!Array.isArray(raw)) return [];
+      return raw.map((tp: any) => {
+        const rawStatus = String(tp.status || 'Pending').toUpperCase();
+        const status: TourPlanItem['status'] =
+          rawStatus === 'APPROVED'
+            ? 'APPROVED'
+            : rawStatus === 'REJECTED'
+            ? 'REJECTED'
+            : 'PENDING_APPROVAL';
+        return {
+          id: tp.id,
+          userId: tp.employee_id || tp.employee_code || '',
+          userName: tp.employee_name || tp.employee_code || 'Field Rep',
+          date: tp.date || '',
+          territoryId: tp.route_id || '',
+          territoryName: tp.city || 'Division Beat',
+          routeTitle: tp.notes || `${tp.city || 'Field'} (${tp.route_type || 'HQ'})`,
+          plannedDoctorsCount: Number(tp.target_doctor_calls || 0),
+          plannedChemistsCount: Number(tp.target_chemist_calls || 0),
+          doctorIds: [],
+          chemistIds: [],
+          status,
+          approvalComments: tp.rejection_reason || undefined,
+        };
+      });
+    } catch (err) {
+      console.warn('[SupabaseService] fetchTourPlans error:', err);
+      return [];
+    }
+  }
+
+  public static subscribeTourPlans(onUpdate: (plans: TourPlanItem[]) => void): () => void {
+    this.fetchTourPlans()
+      .then((rows) => onUpdate(rows))
+      .catch(() => {});
+    return () => {};
+  }
+
+  public static async updateTourPlanStatus(
+    id: string,
+    newStatus: 'APPROVED' | 'REJECTED',
+    comments?: string,
+    reviewedBy?: string
+  ): Promise<boolean> {
+    if (!this.isConnected()) return false;
+    try {
+      const dbStatus = newStatus === 'APPROVED' ? 'Approved' : 'Rejected';
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/tour_plans?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: this.getHeaders(),
+        body: JSON.stringify({
+          status: dbStatus,
+          reviewed_by: reviewedBy || 'Admin',
+          reviewed_at: new Date().toISOString(),
+          rejection_reason: newStatus === 'REJECTED' ? comments || null : null,
+          updated_at: new Date().toISOString(),
+        }),
+      });
+      return res.ok;
+    } catch (err) {
+      console.warn('[SupabaseService] updateTourPlanStatus error:', err);
+      return false;
+    }
+  }
+
+  // ==========================================
+  // 10. EXPENSES (TA/DA)
+  // ==========================================
+
+  public static async fetchExpenses(): Promise<ExpenseClaim[]> {
+    if (!this.isConnected()) return [];
+    try {
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/expenses?order=date.desc`, {
+        method: 'GET',
+        headers: this.getHeaders(),
+      });
+      if (!res.ok) return [];
+      const raw = await res.json();
+      if (!Array.isArray(raw)) return [];
+      return raw.map((e: any) => {
+        const st = String(e.status || 'Pending').toUpperCase();
+        return {
+          id: e.id,
+          claimNumber: e.id,
+          userId: e.employee_id || e.employee_code || '',
+          userName: e.employee_name || e.employee_code || 'Representative',
+          territoryName: e.route || 'Field Beat',
+          date: e.date || '',
+          totalDistanceKm: Number(e.distance_km || 0),
+          ratePerKm: Number(e.distance_km) > 0 ? Number(e.ta_amount || 0) / Number(e.distance_km) : 3.5,
+          mileageAmount: Number(e.ta_amount || 0),
+          dailyAllowance: Number(e.da_amount || 0),
+          otherExpensesTotal: Number(e.hotel_amount || 0) + Number(e.misc_amount || 0),
+          grandTotal: Number(e.total_amount || 0),
+          items: [
+            {
+              id: `${e.id}-ta`,
+              category: 'TRAVEL_KM_RATE',
+              description: `Route TA (${e.distance_km || 0} km)`,
+              amount: Number(e.ta_amount || 0),
+              verifiedKm: Number(e.distance_km || 0),
+            },
+            {
+              id: `${e.id}-da`,
+              category: 'DAILY_ALLOWANCE',
+              description: 'Daily Allowance',
+              amount: Number(e.da_amount || 0),
+            },
+          ],
+          status: st === 'APPROVED' ? 'APPROVED' : st === 'REJECTED' ? 'REJECTED' : 'SUBMITTED',
+          managerComments: e.admin_remark || undefined,
+        };
+      });
+    } catch (err) {
+      console.warn('[SupabaseService] fetchExpenses error:', err);
+      return [];
+    }
+  }
+
+  public static async createExpense(claim: ExpenseClaim, employeeCode: string): Promise<boolean> {
+    if (!this.isConnected()) return false;
+    try {
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/expenses`, {
+        method: 'POST',
+        headers: { ...this.getHeaders(), Prefer: 'resolution=merge-duplicates' },
+        body: JSON.stringify({
+          id: claim.id,
+          employee_id: claim.userId,
+          employee_code: employeeCode || claim.userId,
+          employee_name: claim.userName,
+          date: claim.date,
+          route: claim.territoryName || 'Field Beat',
+          distance_km: Math.round(claim.totalDistanceKm || 0),
+          ta_amount: claim.mileageAmount || 0,
+          da_amount: claim.dailyAllowance || 0,
+          hotel_amount: 0,
+          misc_amount: claim.otherExpensesTotal || 0,
+          total_amount: claim.grandTotal || 0,
+          status: 'Pending',
+          updated_at: new Date().toISOString(),
+        }),
+      });
+      return res.ok;
+    } catch (err) {
+      console.warn('[SupabaseService] createExpense error:', err);
+      return false;
+    }
+  }
+
+  public static async updateExpenseStatus(id: string, status: 'Approved' | 'Rejected', remark?: string): Promise<boolean> {
+    if (!this.isConnected()) return false;
+    try {
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/expenses?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: this.getHeaders(),
+        body: JSON.stringify({
+          status,
+          admin_remark: remark || null,
+          updated_at: new Date().toISOString(),
+        }),
+      });
+      return res.ok;
+    } catch (err) {
+      console.warn('[SupabaseService] updateExpenseStatus error:', err);
+      return false;
+    }
+  }
+
+  // ==========================================
+  // 11. ORDERS (POB)
+  // ==========================================
+
+  public static async fetchOrders(): Promise<POBOrder[]> {
+    if (!this.isConnected()) return [];
+    try {
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/orders?order=created_at.desc`, {
+        method: 'GET',
+        headers: this.getHeaders(),
+      });
+      if (!res.ok) return [];
+      const raw = await res.json();
+      if (!Array.isArray(raw)) return [];
+      return raw.map((o: any) => ({
+        id: o.id,
+        orderNumber: o.order_number || o.id,
+        userId: o.employee_id || '',
+        userName: o.employee_name || 'Representative',
+        chemistOrStockistId: o.buyer_id || '',
+        buyerName: o.buyer_name || 'Buyer',
+        buyerType: (o.buyer_type === 'STOCKIST' ? 'STOCKIST' : 'CHEMIST') as 'CHEMIST' | 'STOCKIST',
+        territoryName: o.territory || '',
+        orderDate: o.order_date || '',
+        expectedDeliveryDate: o.order_date || '',
+        items: Array.isArray(o.items) ? o.items : [],
+        subTotal: Number(o.sub_total || 0),
+        gstAmount: Number(o.gst_amount || 0),
+        grandTotal: Number(o.grand_total || 0),
+        status: 'BOOKED',
+      }));
+    } catch (err) {
+      console.warn('[SupabaseService] fetchOrders error:', err);
+      return [];
+    }
+  }
+
+  public static async createOrder(order: POBOrder): Promise<boolean> {
+    if (!this.isConnected()) return false;
+    try {
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/orders`, {
+        method: 'POST',
+        headers: { ...this.getHeaders(), Prefer: 'resolution=merge-duplicates' },
+        body: JSON.stringify({
+          id: order.id,
+          order_number: order.orderNumber,
+          employee_id: order.userId,
+          employee_name: order.userName,
+          buyer_type: order.buyerType,
+          buyer_id: order.chemistOrStockistId,
+          buyer_name: order.buyerName,
+          territory: order.territoryName || 'Assam',
+          order_date: order.orderDate,
+          sub_total: order.subTotal,
+          gst_amount: order.gstAmount,
+          grand_total: order.grandTotal,
+          items: order.items,
+          sync_status: 'SYNCED',
+          updated_at: new Date().toISOString(),
+        }),
+      });
+      return res.ok;
+    } catch (err) {
+      console.warn('[SupabaseService] createOrder error:', err);
+      return false;
+    }
   }
 }
 

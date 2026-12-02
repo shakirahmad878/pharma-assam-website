@@ -34,8 +34,8 @@ export const RCPAAuditView: React.FC<RCPAAuditViewProps> = ({ doctors = [], chem
 
     const newRecord: RCPAAuditRecord = {
       id: `rcpa-${Date.now()}`,
-      userId: 'usr-admin-01',
-      userName: 'Representative',
+      userId: 'session',
+      userName: 'Current Session',
       chemistId: selectedChemId,
       chemistName: chem.shopName,
       doctorId: selectedDocId,

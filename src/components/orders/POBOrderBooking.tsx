@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { POBOrder, Product, Chemist, User } from '../../types';
+import { SupabaseService } from '../../services/supabaseService';
 import { Badge } from '../common/Badge';
 import { ShoppingCart, Plus, FileText, Printer, X, Download } from 'lucide-react';
 import { ERPIntegrationService } from '../../services/erpIntegrationService';
@@ -19,6 +20,8 @@ export const POBOrderBooking: React.FC<POBOrderBookingProps> = ({
   const safeChemists = Array.isArray(chemists) ? chemists : [];
 
   const [orders, setOrders] = useState<POBOrder[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedChemistId, setSelectedChemistId] = useState(safeChemists[0]?.id || '');
@@ -27,31 +30,51 @@ export const POBOrderBooking: React.FC<POBOrderBookingProps> = ({
   const [freeQty, setFreeQty] = useState(1);
   const [selectedOrderReceipt, setSelectedOrderReceipt] = useState<POBOrder | null>(null);
 
-  const handlePlaceOrder = (e: React.FormEvent) => {
+  useEffect(() => {
+    let mounted = true;
+    setLoading(true);
+    SupabaseService.fetchOrders()
+      .then((rows) => {
+        if (mounted) setOrders(rows);
+      })
+      .catch(() => {
+        if (mounted) setError('Unable to load orders from Supabase.');
+      })
+      .finally(() => {
+        if (mounted) setLoading(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError(null);
     const chem = safeChemists.find(c => c.id === selectedChemistId) || safeChemists[0];
     const prod = safeProducts.find(p => p.id === selectedProductId) || safeProducts[0];
 
     if (!chem || !prod) {
-      alert('Please ensure chemists and products are available.');
+      setError('Please ensure chemists and products are available.');
       return;
     }
 
-    const rate = prod.ptr || 135;
+    const rate = prod.ptr || 0;
     const subTotal = orderQty * rate;
-    const gst = subTotal * 0.12; // 12% GST
+    const gst = subTotal * 0.05; // 5% Pharma GST
+    const today = new Date().toISOString().split('T')[0];
 
     const newOrder: POBOrder = {
       id: `pob-${Date.now()}`,
-      orderNumber: `POB-2026-${Math.floor(1000 + Math.random() * 9000)}`,
+      orderNumber: `POB-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
       userId: currentUser.id,
       userName: currentUser.name,
       chemistOrStockistId: chem.id,
       buyerName: chem.shopName,
       buyerType: 'CHEMIST',
       territoryName: currentUser.territoryName,
-      orderDate: new Date().toISOString().split('T')[0],
-      expectedDeliveryDate: '2026-09-08',
+      orderDate: today,
+      expectedDeliveryDate: today,
       items: [
         {
           productId: prod.id,
@@ -69,6 +92,11 @@ export const POBOrderBooking: React.FC<POBOrderBookingProps> = ({
       status: 'BOOKED',
     };
 
+    const ok = await SupabaseService.createOrder(newOrder);
+    if (!ok) {
+      setError('Unable to save order to Supabase. Please check your permissions.');
+      return;
+    }
     setOrders(prev => [newOrder, ...prev]);
     setIsModalOpen(false);
   };
@@ -99,8 +127,18 @@ export const POBOrderBooking: React.FC<POBOrderBookingProps> = ({
         </button>
       </div>
 
+      {error && (
+        <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
+          {error}
+        </div>
+      )}
+
       {/* Orders List */}
-      {orders.length === 0 ? (
+      {loading ? (
+        <div className="neu-card border border-[#DCE4EB] bg-white p-10 text-center text-xs text-[#64748B]">
+          Loading orders from Supabase...
+        </div>
+      ) : orders.length === 0 ? (
         <div className="neu-card border border-[#DCE4EB] bg-white p-12 text-center space-y-3 shadow-xs">
           <div className="w-12 h-12 rounded-2xl bg-teal-50 border border-teal-200 text-[#137F83] mx-auto flex items-center justify-center">
             <ShoppingCart className="w-6 h-6 text-[#137F83]" />

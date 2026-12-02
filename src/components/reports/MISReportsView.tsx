@@ -25,10 +25,32 @@ export const MISReportsView: React.FC<MISReportsViewProps> = ({
   const safeDcrLogs = Array.isArray(dcrLogs) ? dcrLogs : [];
 
   const handleExportCSV = (reportTitle: string) => {
-    alert(`Exporting ${reportTitle} to CSV spreadsheet...`);
+    const rows = [
+      ['Doctor Name', 'Specialty', 'Tier', 'Monthly Target', 'Completed', 'Geofence Radius (m)'],
+      ...safeDoctors.map((doc) => [
+        doc.name || '',
+        doc.specialty || '',
+        doc.tier || '',
+        String(doc.monthlyVisitTarget ?? 0),
+        String(doc.monthlyVisitsCompleted ?? 0),
+        String(doc.geofenceRadiusMeters ?? 100),
+      ]),
+    ];
+    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${reportTitle.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${new Date().toISOString().split('T')[0]}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const totalPob = safeDcrLogs.reduce((acc, curr) => acc + (curr?.pobAmount || 0), 0);
+  const geofenceVerifiedCount = safeDcrLogs.filter((d) => d.isGeofenceVerified).length;
+  const geofencePct = safeDcrLogs.length > 0 ? `${Math.round((geofenceVerifiedCount / safeDcrLogs.length) * 100)}%` : 'N/A';
+  const totalTarget = safeDoctors.reduce((acc, d) => acc + (d.monthlyVisitTarget || 0), 0);
+  const coveragePct = totalTarget > 0 ? `${Math.round((safeDcrLogs.length / totalTarget) * 100)}%` : 'N/A';
 
   return (
     <div className="space-y-6">
@@ -60,20 +82,32 @@ export const MISReportsView: React.FC<MISReportsViewProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <div className="neu-card p-5 border border-[#DCE4EB] bg-white space-y-2 shadow-xs">
           <span className="text-xs font-bold text-[#64748B] uppercase">Doctor Call Coverage</span>
-          <h3 className="text-2xl font-bold text-[#137F83]">83.3%</h3>
-          <p className="text-xs text-[#64748B]">5 out of 6 priority clinics visited within geofence.</p>
+          <h3 className="text-2xl font-bold text-[#137F83]">{coveragePct}</h3>
+          <p className="text-xs text-[#64748B]">
+            {totalTarget > 0
+              ? `${safeDcrLogs.length} of ${totalTarget} planned monthly visits logged.`
+              : `${safeDcrLogs.length} visits logged across ${safeDoctors.length} doctors.`}
+          </p>
         </div>
 
         <div className="neu-card p-5 border border-[#DCE4EB] bg-white space-y-2 shadow-xs">
           <span className="text-xs font-bold text-[#64748B] uppercase">Total POB Booked</span>
-          <h3 className="text-2xl font-bold text-[#10243A]">₹{totalPob > 0 ? totalPob.toLocaleString() : '20,340'}</h3>
-          <p className="text-xs text-[#64748B]">Secondary sales routed through local stockists.</p>
+          <h3 className="text-2xl font-bold text-[#10243A]">
+            {totalPob > 0 ? `₹${totalPob.toLocaleString()}` : '₹0'}
+          </h3>
+          <p className="text-xs text-[#64748B]">
+            {totalPob > 0 ? 'Secondary sales logged in DCR records.' : 'No POB amounts recorded in DCR logs yet.'}
+          </p>
         </div>
 
         <div className="neu-card p-5 border border-[#DCE4EB] bg-white space-y-2 shadow-xs">
           <span className="text-xs font-bold text-[#64748B] uppercase">GPS Verification Accuracy</span>
-          <h3 className="text-2xl font-bold text-emerald-600">100%</h3>
-          <p className="text-xs text-[#64748B]">Zero mock location breaches recorded.</p>
+          <h3 className="text-2xl font-bold text-emerald-600">{geofencePct}</h3>
+          <p className="text-xs text-[#64748B]">
+            {safeDcrLogs.length > 0
+              ? `${geofenceVerifiedCount} of ${safeDcrLogs.length} DCR calls verified inside geofence.`
+              : 'No DCR visit logs available yet.'}
+          </p>
         </div>
       </div>
 

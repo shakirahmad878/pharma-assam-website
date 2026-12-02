@@ -1,9 +1,9 @@
 import { LocationTelemetryPoint, Doctor, UserRole } from '../types';
-import { INITIAL_TELEMETRY_LOGS, INITIAL_DOCTORS } from '../data/mockData';
+import { INITIAL_DOCTORS } from '../data/mockData';
 import { AuthService } from './authService';
 
 export class TelemetryService {
-  private static logs: LocationTelemetryPoint[] = [...INITIAL_TELEMETRY_LOGS];
+  private static logs: LocationTelemetryPoint[] = [];
 
   // Calculate Haversine distance in meters
   static calculateDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {

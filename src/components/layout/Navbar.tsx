@@ -86,7 +86,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             href="https://nlcl.in/"
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#182F49] hover:bg-[#203D5E] border border-slate-700 text-slate-200 transition-all cursor-pointer"
+            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#182F49] hover:bg-[#203D5E] border border-slate-700 text-slate-200 transition-all cursor-pointer"
             title="Open Public Pharmaceutical Website in new tab"
           >
             <Globe className="w-3.5 h-3.5 text-[#18A6A6]" />
@@ -116,7 +116,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           {onOpenDatabaseSync && (
             <button
               onClick={onOpenDatabaseSync}
-              className="flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-medium bg-[#182F49] hover:bg-[#203D5E] border border-slate-700 text-slate-200 transition-all cursor-pointer"
+              className="hidden sm:flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-medium bg-[#182F49] hover:bg-[#203D5E] border border-slate-700 text-slate-200 transition-all cursor-pointer"
               title="Supabase Database Status & Sync"
             >
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>

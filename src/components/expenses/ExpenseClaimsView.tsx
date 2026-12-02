@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { ExpenseClaim, User } from '../../types';
+import { SupabaseService } from '../../services/supabaseService';
 import { Badge } from '../common/Badge';
 import { 
   Receipt, 
@@ -15,17 +16,44 @@ interface ExpenseClaimsViewProps {
 }
 
 export const ExpenseClaimsView: React.FC<ExpenseClaimsViewProps> = ({ currentUser }) => {
-  const isManager = currentUser?.role === 'SUPER_ADMIN' || currentUser?.role === 'ADMIN' || currentUser?.role === 'MANAGER';
+  const isManager =
+    currentUser?.role === 'SUPER_ADMIN' ||
+    currentUser?.role === 'ADMIN' ||
+    currentUser?.role === 'MANAGER' ||
+    currentUser?.role === 'REGIONAL_MANAGER' ||
+    currentUser?.role === 'DIRECTOR' ||
+    currentUser?.role === 'HR_MANAGER';
 
   const [claims, setClaims] = useState<ExpenseClaim[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [claimDate, setClaimDate] = useState('2026-09-05');
-  const [kmTravelled, setKmTravelled] = useState('38.5');
-  const [parkingAmount, setParkingAmount] = useState('120');
+  const [claimDate, setClaimDate] = useState(new Date().toISOString().split('T')[0]);
+  const [kmTravelled, setKmTravelled] = useState('0');
+  const [parkingAmount, setParkingAmount] = useState('0');
 
-  const handleCreateClaim = (e: React.FormEvent) => {
+  useEffect(() => {
+    let mounted = true;
+    setLoading(true);
+    SupabaseService.fetchExpenses()
+      .then((rows) => {
+        if (mounted) setClaims(rows);
+      })
+      .catch(() => {
+        if (mounted) setError('Unable to load expense claims from Supabase.');
+      })
+      .finally(() => {
+        if (mounted) setLoading(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handleCreateClaim = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError(null);
     const km = parseFloat(kmTravelled) || 0;
     const mileage = Math.round(km * 3.50 * 100) / 100;
     const da = 220.00;
@@ -33,10 +61,10 @@ export const ExpenseClaimsView: React.FC<ExpenseClaimsViewProps> = ({ currentUse
 
     const newClaim: ExpenseClaim = {
       id: `exp-${Date.now()}`,
-      claimNumber: `EXP-2026-${Math.floor(1000 + Math.random() * 9000)}`,
-      userId: currentUser?.id || 'usr-default',
+      claimNumber: `EXP-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
+      userId: currentUser?.id || '',
       userName: currentUser?.name || 'Representative',
-      territoryName: currentUser?.territoryName || 'Silchar Regional HQ',
+      territoryName: currentUser?.territoryName || 'Field Beat',
       date: claimDate,
       totalDistanceKm: km,
       ratePerKm: 3.50,
@@ -68,11 +96,22 @@ export const ExpenseClaimsView: React.FC<ExpenseClaimsViewProps> = ({ currentUse
       status: 'SUBMITTED',
     };
 
+    const ok = await SupabaseService.createExpense(newClaim, currentUser?.employeeCode || currentUser?.id || '');
+    if (!ok) {
+      setError('Unable to submit expense claim to Supabase. Please check your permissions.');
+      return;
+    }
     setClaims(prev => [newClaim, ...prev]);
     setIsModalOpen(false);
   };
 
-  const handleApprove = (claimId: string) => {
+  const handleApprove = async (claimId: string) => {
+    setError(null);
+    const ok = await SupabaseService.updateExpenseStatus(claimId, 'Approved', 'Verified with GPS telemetry logs.');
+    if (!ok) {
+      setError('Unable to approve expense claim.');
+      return;
+    }
     setClaims(prev => prev.map(c => c.id === claimId ? { ...c, status: 'APPROVED', managerComments: 'Verified with GPS telemetry logs.' } : c));
   };
 
@@ -102,8 +141,18 @@ export const ExpenseClaimsView: React.FC<ExpenseClaimsViewProps> = ({ currentUse
         </button>
       </div>
 
+      {error && (
+        <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
+          {error}
+        </div>
+      )}
+
       {/* Claims List */}
-      {claims.length === 0 ? (
+      {loading ? (
+        <div className="neu-card border border-[#DCE4EB] bg-white p-10 text-center text-xs text-[#64748B]">
+          Loading expense claims from Supabase...
+        </div>
+      ) : claims.length === 0 ? (
         <div className="neu-card border border-[#DCE4EB] bg-white p-12 text-center space-y-3 shadow-xs">
           <div className="w-12 h-12 rounded-2xl bg-teal-50 border border-teal-200 text-[#137F83] mx-auto flex items-center justify-center">
             <Receipt className="w-6 h-6 text-[#137F83]" />

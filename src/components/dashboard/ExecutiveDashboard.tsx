@@ -35,10 +35,17 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
 }) => {
   const isAdmin = userRole === 'SUPER_ADMIN';
 
-  // Calculate coverage
-  const totalTargetVisits = doctors.reduce((acc, d) => acc + d.monthlyVisitTarget, 0);
-  const totalCompletedVisits = doctors.reduce((acc, d) => acc + d.monthlyVisitsCompleted, 0);
-  const coveragePercent = Math.round((totalCompletedVisits / (totalTargetVisits || 1)) * 100);
+  // Calculate coverage strictly from live doctor & DCR data
+  const totalTargetVisits = doctors.reduce((acc, d) => acc + (d.monthlyVisitTarget || 0), 0);
+  const totalCompletedVisits = dcrLogs.length > 0
+    ? dcrLogs.length
+    : doctors.reduce((acc, d) => acc + (d.monthlyVisitsCompleted || 0), 0);
+  const coverageDisplay = totalTargetVisits > 0
+    ? `${Math.round((totalCompletedVisits / totalTargetVisits) * 100)}%`
+    : 'N/A';
+  const coverageSubtitle = totalTargetVisits > 0
+    ? `${totalCompletedVisits} of ${totalTargetVisits} Monthly Target`
+    : `${totalCompletedVisits} Logged Calls (No target set)`;
 
   return (
     <div className="space-y-6">
@@ -70,11 +77,10 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         <StatCard
           title="Doctor Call Coverage"
-          value={`${coveragePercent}%`}
-          subtitle={`${totalCompletedVisits} of ${totalTargetVisits} Monthly Target`}
+          value={coverageDisplay}
+          subtitle={coverageSubtitle}
           icon={Stethoscope}
           color="teal"
-          trend={{ value: '12%', isPositive: true }}
         />
         <StatCard
           title="Verified Doctor Master"
