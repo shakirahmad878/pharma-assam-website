@@ -4,6 +4,8 @@ import { SupabaseDbService } from './supabase/supabaseDbService';
 
 export type TourPlanComplianceState =
   | 'COMPLIANT'
+  | 'PENDING_APPROVAL'
+  | 'REJECTED'
   | 'REMINDER'
   | 'WARNING'
   | 'FINAL_DEADLINE'
@@ -16,6 +18,8 @@ export interface TourPlanComplianceResult {
   isLocked: boolean;
   hasPlan: boolean;
   requiresAction: boolean;
+  planStatus?: string;
+  rejectionReason?: string | null;
   targetMonth: number;
   targetYear: number;
   targetLabel: string;
@@ -88,15 +92,30 @@ export function buildComplianceCopy(params: {
   state: TourPlanComplianceState;
   targetMonth: number;
   targetYear: number;
+  rejectionReason?: string | null;
 }): { title: string; message: string; ctaLabel: string } {
   const label = formatMonthYear(params.targetMonth, params.targetYear);
 
   switch (params.state) {
     case 'COMPLIANT':
       return {
-        title: 'Tour Plan Submitted',
-        message: `Your ${label} Tour Plan has been submitted.`,
+        title: 'Tour Plan Approved',
+        message: `Your ${label} Tour Plan has been approved.`,
         ctaLabel: 'View Tour Plan',
+      };
+    case 'PENDING_APPROVAL':
+      return {
+        title: 'Tour Plan Pending Approval',
+        message: `Your ${label} Tour Plan has been submitted and is awaiting RSM approval.`,
+        ctaLabel: 'View Tour Plan',
+      };
+    case 'REJECTED':
+      return {
+        title: 'Tour Plan Rejected',
+        message: params.rejectionReason
+          ? `Your ${label} Tour Plan was rejected by RSM: "${params.rejectionReason}". Please edit and resubmit.`
+          : `Your ${label} Tour Plan was rejected by RSM. Please edit and resubmit.`,
+        ctaLabel: 'Edit & Resubmit',
       };
     case 'REMINDER':
       return {
@@ -185,6 +204,7 @@ export function evaluateTourPlanCompliance(params: {
     state = 'FINAL_DEADLINE';
   } else {
     state = 'OVERDUE';
+    isLocked = true;
   }
 
   const copy = buildComplianceCopy({ state, targetMonth, targetYear });
@@ -304,13 +324,17 @@ export class TourPlanComplianceService {
       const targetYear = d.target_year || localTarget.targetYear;
       const hasPlan = Boolean(d.has_plan);
       const isLocked = Boolean(d.is_locked);
-      const copy = buildComplianceCopy({ state: rawState, targetMonth, targetYear });
+      const planStatus = d.plan_status;
+      const rejectionReason = d.rejection_reason || null;
+      const copy = buildComplianceCopy({ state: rawState, targetMonth, targetYear, rejectionReason });
 
       const result: TourPlanComplianceResult = {
         state: rawState,
         isLocked,
         hasPlan,
         requiresAction: rawState !== 'COMPLIANT' && rawState !== 'UNVERIFIED',
+        planStatus,
+        rejectionReason,
         targetMonth,
         targetYear,
         targetLabel: formatMonthYear(targetMonth, targetYear),
@@ -325,17 +349,24 @@ export class TourPlanComplianceService {
       return result;
     }
 
-    // Offline / network error path: never falsely lock if authoritative status cannot be confirmed.
+    // Offline / network error path: check cached plan status without falsely locking unverified users.
     const cachedPlans = await StorageService.getItem<Record<string, any>>(tourPlansKey, {});
     if (this.hasCachedPlanForMonth(cachedPlans, localTarget.targetMonth, localTarget.targetYear)) {
-      const compliantFromCache = evaluateTourPlanCompliance({
-        date: new Date(),
-        hasPlan: true,
-        source: 'CACHE',
-        employeeCode: empCode,
-      });
-      this.notify(compliantFromCache);
-      return compliantFromCache;
+      const prefix = `${localTarget.targetYear}-${String(localTarget.targetMonth).padStart(2, '0')}`;
+      const monthEntries = Object.keys(cachedPlans)
+        .filter((k) => k.startsWith(prefix) && cachedPlans[k]?.city && cachedPlans[k]?.city !== 'No Plan Created')
+        .map((k) => cachedPlans[k]);
+      const isApproved = monthEntries.some((p) => ['APPROVED', 'COMPLETED', 'DEVIATED'].includes(p?.status));
+      if (isApproved) {
+        const compliantFromCache = evaluateTourPlanCompliance({
+          date: new Date(),
+          hasPlan: true,
+          source: 'CACHE',
+          employeeCode: empCode,
+        });
+        this.notify(compliantFromCache);
+        return compliantFromCache;
+      }
     }
 
     const unverified = this.makeUnverified(localTarget.targetMonth, localTarget.targetYear, empCode);

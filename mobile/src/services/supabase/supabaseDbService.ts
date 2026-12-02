@@ -2061,8 +2061,8 @@ export class SupabaseDbService {
         });
         if (res.ok) {
           const list = await res.json();
-          if (list && list.length > 0) {
-            const planMap: Record<string, any> = {};
+          const planMap: Record<string, any> = {};
+          if (Array.isArray(list)) {
             list.forEach((tp: any) => {
               planMap[tp.date] = {
                 city: tp.city,
@@ -2071,11 +2071,14 @@ export class SupabaseDbService {
                 routeId: tp.route_id,
                 routeType: tp.route_type,
                 notes: tp.notes,
+                rejectionReason: tp.rejection_reason || null,
+                reviewedBy: tp.reviewed_by || null,
+                reviewedAt: tp.reviewed_at || null,
               };
             });
-            await StorageService.setItem(tourPlansKey, planMap);
-            return planMap;
           }
+          await StorageService.setItem(tourPlansKey, planMap);
+          return planMap;
         }
       } catch (err) {
         console.warn('[Supabase] fetchTourPlans error:', err);
@@ -2097,6 +2100,8 @@ export class SupabaseDbService {
       target_month?: number;
       target_year?: number;
       has_plan?: boolean;
+      plan_status?: string;
+      rejection_reason?: string | null;
       state?: string;
       is_locked?: boolean;
       error?: string;
@@ -2171,10 +2176,20 @@ export class SupabaseDbService {
     if (!cleanCode) {
       return { ok: false, error: 'Authenticated employee code is required.' };
     }
+    if (
+      currentUser?.role === 'REGIONAL_MANAGER' &&
+      cleanCode !== (currentUser?.employeeCode || '').trim().toUpperCase()
+    ) {
+      return {
+        ok: false,
+        error: 'Regional Managers review and approve MR Tour Plans; they cannot create plans for MRs.',
+      };
+    }
 
     const nowIso = new Date().toISOString();
     const payload = plans.map((plan) => {
       const { year, month, day, dayOfWeek } = this.parseTourDateParts(plan.date);
+      const nextStatus = plan.status === 'DRAFT' ? 'DRAFT' : 'SUBMITTED';
       return {
         id: `tp_${cleanCode}_${plan.date}`,
         employee_id: plan.employeeId || currentUser?.id || `usr-${cleanCode.toLowerCase()}`,
@@ -2190,9 +2205,10 @@ export class SupabaseDbService {
         route_type: plan.routeType || 'HQ',
         target_doctor_calls: 10,
         target_chemist_calls: 4,
-        status: plan.status || 'SUBMITTED',
+        status: nextStatus,
         type: plan.type || 'TOUR',
         notes: plan.notes || null,
+        rejection_reason: null,
         updated_at: nowIso,
       };
     });
@@ -2220,9 +2236,11 @@ export class SupabaseDbService {
         current[plan.date] = {
           city: plan.city,
           type: plan.type || 'TOUR',
+          status: plan.status === 'DRAFT' ? 'DRAFT' : 'SUBMITTED',
           routeId: plan.routeId,
           routeType: plan.routeType || 'HQ',
           notes: plan.notes,
+          rejectionReason: null,
         };
       });
       await StorageService.setItem(tourPlansKey, current);
@@ -2303,6 +2321,165 @@ export class SupabaseDbService {
     } catch (err) {
       console.warn('[Supabase] saveTourDayPlan error:', err);
       return false;
+    }
+  }
+
+  public static async fetchManagedMRTourPlans(
+    month: number,
+    year: number
+  ): Promise<
+    Array<{
+      employeeId: string;
+      employeeCode: string;
+      employeeName: string;
+      headquarter: string;
+      territory: string;
+      month: number;
+      year: number;
+      status: 'NONE' | 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REJECTED';
+      dayCount: number;
+      sampleBeat: string;
+      rejectionReason?: string | null;
+      reviewedBy?: string | null;
+      reviewedAt?: string | null;
+      days: Array<{ date: string; city: string; type: string; status: string; notes?: string | null }>;
+    }>
+  > {
+    if (!this.isConnected()) return [];
+    const currentUser = AuthService.getCurrentUser();
+    if (!currentUser) return [];
+
+    try {
+      const headers = await this.getHeaders();
+      const role = (currentUser.role || '').toUpperCase();
+      let empUrl = `${SUPABASE_CONFIG.url}/rest/v1/employees?role=eq.MEDICAL_REP&is_active=eq.true&order=employee_code.asc`;
+      if (role === 'REGIONAL_MANAGER' && currentUser.id) {
+        empUrl += `&reporting_manager_id=eq.${encodeURIComponent(currentUser.id)}`;
+      }
+
+      const [empRes, tpRes] = await Promise.all([
+        fetch(empUrl, { method: 'GET', headers }),
+        fetch(
+          `${SUPABASE_CONFIG.url}/rest/v1/tour_plans?year=eq.${year}&month=eq.${month}&order=date.asc`,
+          { method: 'GET', headers }
+        ),
+      ]);
+
+      const employees = empRes.ok ? await empRes.json() : [];
+      const plans = tpRes.ok ? await tpRes.json() : [];
+
+      return (Array.isArray(employees) ? employees : []).map((emp: any) => {
+        const empCode = (emp.employee_code || '').trim().toUpperCase();
+        const empId = emp.id || `usr-${empCode.toLowerCase()}`;
+        const empPlans = (Array.isArray(plans) ? plans : []).filter(
+          (p: any) =>
+            (p.employee_code || '').trim().toUpperCase() === empCode ||
+            p.employee_id === empId ||
+            p.employee_id === `usr-${empCode.toLowerCase()}`
+        );
+
+        let aggStatus: 'NONE' | 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REJECTED' = 'NONE';
+        if (empPlans.some((p: any) => ['APPROVED', 'COMPLETED', 'DEVIATED'].includes(p.status))) {
+          aggStatus = 'APPROVED';
+        } else if (empPlans.some((p: any) => p.status === 'SUBMITTED')) {
+          aggStatus = 'SUBMITTED';
+        } else if (empPlans.some((p: any) => p.status === 'REJECTED')) {
+          aggStatus = 'REJECTED';
+        } else if (empPlans.some((p: any) => p.status === 'DRAFT')) {
+          aggStatus = 'DRAFT';
+        }
+
+        const firstTour = empPlans.find((p: any) => p.type === 'TOUR' && p.city) || empPlans[0];
+        const rejectedRow = empPlans.find((p: any) => p.status === 'REJECTED' && p.rejection_reason);
+        const reviewedRow = empPlans.find((p: any) => p.reviewed_by);
+
+        return {
+          employeeId: empId,
+          employeeCode: empCode,
+          employeeName: emp.name || empCode,
+          headquarter: emp.headquarter || '',
+          territory: emp.territory || '',
+          month,
+          year,
+          status: aggStatus,
+          dayCount: empPlans.length,
+          sampleBeat: firstTour?.city || 'No Plan Submitted',
+          rejectionReason: rejectedRow?.rejection_reason || null,
+          reviewedBy: reviewedRow?.reviewed_by || null,
+          reviewedAt: reviewedRow?.reviewed_at || null,
+          days: empPlans.map((p: any) => ({
+            date: p.date,
+            city: p.city,
+            type: p.type,
+            status: p.status,
+            notes: p.notes || null,
+          })),
+        };
+      });
+    } catch (err) {
+      console.warn('[Supabase] fetchManagedMRTourPlans error:', err);
+      return [];
+    }
+  }
+
+  public static async reviewMRTourPlan(params: {
+    employeeId: string;
+    employeeCode: string;
+    month: number;
+    year: number;
+    decision: 'APPROVED' | 'REJECTED';
+    rejectionReason?: string;
+  }): Promise<{ ok: boolean; error?: string }> {
+    if (!this.isConnected()) {
+      return { ok: false, error: 'Internet connection is required to review Tour Plans.' };
+    }
+    const currentUser = AuthService.getCurrentUser();
+    const cleanCode = (params.employeeCode || '').trim().toUpperCase();
+    if (!cleanCode) {
+      return { ok: false, error: 'MR employee code is required.' };
+    }
+    if (params.decision === 'REJECTED' && !(params.rejectionReason || '').trim()) {
+      return { ok: false, error: 'Please provide a rejection reason for the MR.' };
+    }
+
+    try {
+      const headers = await this.getHeaders();
+      const nowIso = new Date().toISOString();
+      const empFilter = `or=(employee_code.eq.${encodeURIComponent(cleanCode)},employee_id.eq.${encodeURIComponent(params.employeeId)},employee_id.eq.usr-${encodeURIComponent(cleanCode.toLowerCase())})`;
+      const url = `${SUPABASE_CONFIG.url}/rest/v1/tour_plans?${empFilter}&year=eq.${params.year}&month=eq.${params.month}`;
+
+      const res = await fetch(url, {
+        method: 'PATCH',
+        headers: {
+          ...headers,
+          Prefer: 'return=representation',
+        },
+        body: JSON.stringify({
+          status: params.decision,
+          reviewed_by: currentUser?.employeeCode || currentUser?.id || 'RSM',
+          reviewed_at: nowIso,
+          rejection_reason: params.decision === 'REJECTED' ? (params.rejectionReason || '').trim() : null,
+          updated_at: nowIso,
+        }),
+      });
+
+      if (!res.ok) {
+        let errMsg = `Review failed (HTTP ${res.status})`;
+        try {
+          const errBody = await res.json();
+          if (errBody?.message) errMsg = errBody.message;
+        } catch {}
+        return { ok: false, error: errMsg };
+      }
+
+      const updated = await res.json();
+      if (!Array.isArray(updated) || updated.length === 0) {
+        return { ok: false, error: 'No Tour Plan rows found to update (or not authorized by RLS).' };
+      }
+      return { ok: true };
+    } catch (err: any) {
+      console.warn('[Supabase] reviewMRTourPlan error:', err);
+      return { ok: false, error: err?.message || 'Network error while reviewing Tour Plan.' };
     }
   }
 

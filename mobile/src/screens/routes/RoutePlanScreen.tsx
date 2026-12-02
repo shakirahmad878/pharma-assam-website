@@ -254,6 +254,13 @@ export const RoutePlanScreen: React.FC<RoutePlanScreenProps> = ({ onBack, onOpen
   // Step 3: Confirm city -> assign to date
   const handleConfirmCity = async () => {
     setSelectCityVisible(false);
+    if (isManager && selectedEmployeeCode !== currentUser?.employeeCode) {
+      Alert.alert(
+        'Review Only',
+        'RSMs review and approve MR Tour Plans in Tour Plan Approvals; MRs create and submit their own plans.'
+      );
+      return;
+    }
     if (selectedDayNumber) {
       const targetMonthNum = getMonthNumber(currentMonthName);
       const dateStr = `${currentYear}-${String(targetMonthNum).padStart(2, '0')}-${String(selectedDayNumber).padStart(2, '0')}`;

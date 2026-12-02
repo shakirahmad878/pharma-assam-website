@@ -95,12 +95,20 @@ export const TourPlanScreen: React.FC<{ onBack: () => void; onNavigate?: (s: str
   const [newCity, setNewCity] = useState('Karimganj Main & Station Area');
   const [newDoctorTarget, setNewDoctorTarget] = useState('10');
   const [newChemistTarget, setNewChemistTarget] = useState('4');
+  const [savingPlan, setSavingPlan] = useState(false);
 
   // Live & Cached Data
   const currentUser = AuthService.getCurrentUser();
   const isManager = DivisionService.isManager(currentUser);
   const [customPlans, setCustomPlans] = useState<Record<string, any>>({});
   const [rescheduleRequests, setRescheduleRequests] = useState<TourPlanRescheduleRequest[]>([]);
+
+  // RSM Approval State
+  const [managedMRPlans, setManagedMRPlans] = useState<any[]>([]);
+  const [loadingMRPlans, setLoadingMRPlans] = useState(false);
+  const [reviewTargetMR, setReviewTargetMR] = useState<any | null>(null);
+  const [rejectionReasonInput, setRejectionReasonInput] = useState('');
+  const [submittingReview, setSubmittingReview] = useState(false);
 
   // Calendar Math
   const year = currentDate.getFullYear();
@@ -114,24 +122,45 @@ export const TourPlanScreen: React.FC<{ onBack: () => void; onNavigate?: (s: str
 
   // Check if any plan exists for this specific month
   const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
-  const hasMonthPlan = Object.keys(customPlans).some(
-    k => k.startsWith(monthPrefix) && customPlans[k]?.city && customPlans[k]?.city !== 'No Plan Created'
-  );
+  const monthPlanEntries = Object.keys(customPlans)
+    .filter(k => k.startsWith(monthPrefix) && customPlans[k]?.city && customPlans[k]?.city !== 'No Plan Created')
+    .map(k => customPlans[k]);
+  const hasMonthPlan = monthPlanEntries.length > 0;
+  const monthPlanStatus: 'NONE' | 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REJECTED' = !hasMonthPlan
+    ? 'NONE'
+    : monthPlanEntries.some(p => ['APPROVED', 'COMPLETED', 'DEVIATED'].includes(p?.status))
+    ? 'APPROVED'
+    : monthPlanEntries.some(p => p?.status === 'SUBMITTED')
+    ? 'SUBMITTED'
+    : monthPlanEntries.some(p => p?.status === 'REJECTED')
+    ? 'REJECTED'
+    : 'DRAFT';
+  const monthRejectionReason: string | null =
+    monthPlanEntries.find(p => p?.status === 'REJECTED' && p?.rejectionReason)?.rejectionReason || null;
 
   // Real today
   const realToday = new Date();
   const isCurrentMonth = realToday.getFullYear() === year && realToday.getMonth() === month;
   const todayDayNum = isCurrentMonth ? realToday.getDate() : -1;
 
-  // Load custom plans and pending reschedules
+  // Load custom plans and pending reschedules (or managed MR plans for RSM)
   const loadTourData = async () => {
     try {
-      const empCode = (currentUser?.employeeCode || '').trim().toUpperCase(); if (!empCode) return;
+      const empCode = (currentUser?.employeeCode || '').trim().toUpperCase();
+      if (!empCode) return;
+      if (isManager) {
+        setLoadingMRPlans(true);
+        const mrList = await SupabaseDbService.fetchManagedMRTourPlans(month + 1, year);
+        setManagedMRPlans(mrList || []);
+        setLoadingMRPlans(false);
+        return;
+      }
       const plans = await SupabaseDbService.fetchTourPlans(empCode, month + 1, year);
       const reqs = await SupabaseDbService.getEmployeeRescheduleRequests(empCode);
       setCustomPlans(plans || {});
       setRescheduleRequests(reqs || []);
     } catch (err) {
+      setLoadingMRPlans(false);
       console.warn('[TourPlan] error loading tour data:', err);
     }
   };
@@ -197,19 +226,14 @@ export const TourPlanScreen: React.FC<{ onBack: () => void; onNavigate?: (s: str
     setSelectedDay(dayNum);
     const beat = getBeatForDay(dayNum);
     if (beat === 'No Plan Created') {
-      if (isManager) {
+      if (!isManager) {
         Alert.alert(
           'No Tour Plan',
-          `No tour plan beat has been created for ${dayNum} ${monthName} ${year}.\n\nWould you like to create the monthly tour plan now?`,
+          `No tour plan beat has been created for ${dayNum} ${monthName} ${year}.\n\nWould you like to create your monthly tour plan now?`,
           [
             { text: 'Cancel', style: 'cancel' },
             { text: '➕ Create Plan', onPress: () => setCreateModalVisible(true) }
           ]
-        );
-      } else {
-        Alert.alert(
-          'No Tour Plan',
-          `No visit scheduled for ${dayNum} ${monthName} ${year} by your RSM.`
         );
       }
       return;
@@ -280,7 +304,8 @@ export const TourPlanScreen: React.FC<{ onBack: () => void; onNavigate?: (s: str
     }
   };
 
-  const handleSaveMonthTourPlan = async () => {
+  const handleSaveMonthTourPlan = async (targetStatus: 'DRAFT' | 'SUBMITTED' = 'SUBMITTED') => {
+    if (savingPlan) return;
     const empCode = (currentUser?.employeeCode || '').trim().toUpperCase();
     const empId = currentUser?.id || (empCode ? `usr-${empCode.toLowerCase()}` : '');
     const empName = currentUser?.name || empCode;
@@ -294,38 +319,83 @@ export const TourPlanScreen: React.FC<{ onBack: () => void; onNavigate?: (s: str
       return;
     }
 
-    const batch = [];
-    for (let d = 1; d <= daysInMonth; d++) {
-      const dateKey = getDateKey(d);
-      const isSun = new Date(year, month, d).getDay() === 0;
-      batch.push({
-        employeeId: empId,
-        employeeCode: empCode,
-        employeeName: empName,
-        date: dateKey,
-        city: isSun ? 'Weekly Rest / Sunday' : newCity.trim(),
-        type: isSun ? 'HOLIDAY' : 'TOUR',
-        notes: `Target Docs: ${newDoctorTarget}, Target Chemists: ${newChemistTarget}`,
-      });
-    }
+    setSavingPlan(true);
+    try {
+      const batch = [];
+      for (let d = 1; d <= daysInMonth; d++) {
+        const dateKey = getDateKey(d);
+        const isSun = new Date(year, month, d).getDay() === 0;
+        batch.push({
+          employeeId: empId,
+          employeeCode: empCode,
+          employeeName: empName,
+          date: dateKey,
+          city: isSun ? 'Weekly Rest / Sunday' : newCity.trim(),
+          type: isSun ? 'HOLIDAY' : 'TOUR',
+          status: targetStatus,
+          notes: `Target Docs: ${newDoctorTarget}, Target Chemists: ${newChemistTarget}`,
+        });
+      }
 
-    const saveRes = await SupabaseDbService.saveTourPlanBatch(batch);
-    if (!saveRes.ok) {
-      await TourPlanComplianceService.checkCompliance().catch(() => {});
+      const saveRes = await SupabaseDbService.saveTourPlanBatch(batch);
+      if (!saveRes.ok) {
+        await TourPlanComplianceService.checkCompliance().catch(() => {});
+        Alert.alert(
+          'Tour Plan Save Failed',
+          saveRes.error || 'Could not save your Tour Plan to the server. Please check your connection and try again.'
+        );
+        return;
+      }
+
+      await loadTourData();
+      await TourPlanComplianceService.checkCompliance();
+      setCreateModalVisible(false);
       Alert.alert(
-        'Tour Plan Save Failed',
-        saveRes.error || 'Could not save your Tour Plan to the server. Please check your connection and try again.'
+        targetStatus === 'DRAFT' ? 'Tour Plan Draft Saved' : 'Tour Plan Submitted ✅',
+        targetStatus === 'DRAFT'
+          ? `Draft Tour Plan for ${monthTitle} saved. Submit it when ready for RSM approval.`
+          : `Tour Plan for ${monthTitle} submitted for RSM approval! Assigned Base Beat: ${newCity}.`
       );
+    } finally {
+      setSavingPlan(false);
+    }
+  };
+
+  const handleReviewMRPlan = async (decision: 'APPROVED' | 'REJECTED') => {
+    if (!reviewTargetMR || submittingReview) return;
+    if (decision === 'REJECTED' && !rejectionReasonInput.trim()) {
+      Alert.alert('Rejection Reason Required', 'Please enter a brief reason so the MR knows what to revise.');
       return;
     }
 
-    await loadTourData();
-    await TourPlanComplianceService.checkCompliance();
-    setCreateModalVisible(false);
-    Alert.alert(
-      'Tour Plan Created ✅',
-      `Monthly Tour Programme for ${monthTitle} saved successfully! Assigned Base Beat: ${newCity}.`
-    );
+    setSubmittingReview(true);
+    try {
+      const res = await SupabaseDbService.reviewMRTourPlan({
+        employeeId: reviewTargetMR.employeeId,
+        employeeCode: reviewTargetMR.employeeCode,
+        month: reviewTargetMR.month,
+        year: reviewTargetMR.year,
+        decision,
+        rejectionReason: decision === 'REJECTED' ? rejectionReasonInput.trim() : undefined,
+      });
+
+      if (!res.ok) {
+        Alert.alert('Review Failed', res.error || 'Could not update MR Tour Plan.');
+        return;
+      }
+
+      setReviewTargetMR(null);
+      setRejectionReasonInput('');
+      await loadTourData();
+      Alert.alert(
+        decision === 'APPROVED' ? 'Tour Plan Approved ✅' : 'Tour Plan Rejected',
+        decision === 'APPROVED'
+          ? `${reviewTargetMR.employeeName}'s ${monthTitle} Tour Plan is now APPROVED.`
+          : `${reviewTargetMR.employeeName}'s ${monthTitle} Tour Plan was rejected and returned for revision.`
+      );
+    } finally {
+      setSubmittingReview(false);
+    }
   };
 
   const handleExecuteAction = () => {
@@ -354,10 +424,18 @@ export const TourPlanScreen: React.FC<{ onBack: () => void; onNavigate?: (s: str
         <TouchableOpacity onPress={onBack} style={styles.headerLeftBtn}>
           <Ionicons name="arrow-back" size={24} color="#ffffff" />
         </TouchableOpacity>
-        <Text style={styles.headerTitleText}>Tour Plan Calendar</Text>
-        <TouchableOpacity onPress={() => setViewMode(viewMode === 'CALENDAR' ? 'LIST' : 'CALENDAR')}>
-          <Text style={styles.headerRightActionText}>{viewMode === 'CALENDAR' ? 'LIST VIEW' : 'CALENDAR VIEW'}</Text>
-        </TouchableOpacity>
+        <Text style={styles.headerTitleText}>
+          {isManager ? 'Tour Plan Approvals' : 'My Tour Plan'}
+        </Text>
+        {!isManager ? (
+          <TouchableOpacity onPress={() => setViewMode(viewMode === 'CALENDAR' ? 'LIST' : 'CALENDAR')}>
+            <Text style={styles.headerRightActionText}>{viewMode === 'CALENDAR' ? 'LIST VIEW' : 'CALENDAR VIEW'}</Text>
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity onPress={loadTourData}>
+            <Text style={styles.headerRightActionText}>REFRESH</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
@@ -369,7 +447,9 @@ export const TourPlanScreen: React.FC<{ onBack: () => void; onNavigate?: (s: str
           <View style={{ alignItems: 'center' }}>
             <Text style={styles.monthNavTitle}>{monthTitle}</Text>
             <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '500' }}>
-              Headquarter: Karimganj HQ (Assam)
+              {isManager
+                ? 'Review & approve MR Tour Plans'
+                : `HQ: ${currentUser?.headquarter || 'Assigned Territory'}`}
             </Text>
           </View>
           <TouchableOpacity onPress={handleNextMonth} style={{ padding: 6 }}>
@@ -377,29 +457,163 @@ export const TourPlanScreen: React.FC<{ onBack: () => void; onNavigate?: (s: str
           </TouchableOpacity>
         </View>
 
-        {/* No Tour Plan Alert Banner for Unplanned Months */}
-        {!hasMonthPlan ? (
-          <View style={styles.noPlanAlertBox}>
-            <Ionicons name="calendar-outline" size={24} color="#D97706" />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.noPlanAlertTitle}>No Tour Plan for {monthTitle}</Text>
-              <Text style={styles.noPlanAlertSub}>
-                {isManager
-                  ? 'No monthly tour programme created for this month. Tap below to create beat schedule.'
-                  : 'Tour plan not yet assigned by your RSM for this month.'}
-              </Text>
-            </View>
-            {isManager && (
-              <TouchableOpacity
-                style={styles.createPlanPillBtn}
-                onPress={() => setCreateModalVisible(true)}
-              >
-                <Ionicons name="add-circle" size={15} color="#FFFFFF" />
-                <Text style={styles.createPlanPillBtnText}>Create Plan</Text>
-              </TouchableOpacity>
+        {isManager ? (
+          <View style={{ gap: 10 }}>
+            {loadingMRPlans ? (
+              <Card>
+                <Text style={{ fontSize: 13, color: '#64748B', textAlign: 'center', paddingVertical: 16 }}>
+                  Loading MR Tour Plans for {monthTitle}...
+                </Text>
+              </Card>
+            ) : managedMRPlans.length === 0 ? (
+              <Card>
+                <Text style={{ fontSize: 13, color: '#64748B', textAlign: 'center', paddingVertical: 16 }}>
+                  No MRs assigned under your reporting hierarchy.
+                </Text>
+              </Card>
+            ) : (
+              managedMRPlans.map((mr) => {
+                const badgeBg =
+                  mr.status === 'APPROVED'
+                    ? '#DCFCE7'
+                    : mr.status === 'SUBMITTED'
+                    ? '#DBEAFE'
+                    : mr.status === 'REJECTED'
+                    ? '#FEE2E2'
+                    : mr.status === 'DRAFT'
+                    ? '#FEF3C7'
+                    : '#F1F5F9';
+                const badgeColor =
+                  mr.status === 'APPROVED'
+                    ? '#166534'
+                    : mr.status === 'SUBMITTED'
+                    ? '#1D4ED8'
+                    : mr.status === 'REJECTED'
+                    ? '#B91C1C'
+                    : mr.status === 'DRAFT'
+                    ? '#92400E'
+                    : '#64748B';
+                const statusLabel =
+                  mr.status === 'NONE'
+                    ? 'NOT SUBMITTED'
+                    : mr.status === 'SUBMITTED'
+                    ? 'PENDING APPROVAL'
+                    : mr.status;
+
+                return (
+                  <Card key={mr.employeeCode}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 15, fontWeight: '700', color: '#0F172A' }}>
+                          {mr.employeeName}
+                        </Text>
+                        <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
+                          {mr.employeeCode} · {monthTitle}
+                        </Text>
+                        <Text style={{ fontSize: 12, color: '#334155', marginTop: 4 }} numberOfLines={1}>
+                          Beat: {mr.sampleBeat} {mr.dayCount > 0 ? `(${mr.dayCount} days)` : ''}
+                        </Text>
+                        {mr.rejectionReason ? (
+                          <Text style={{ fontSize: 11, color: '#B91C1C', marginTop: 4 }}>
+                            Rejection Note: {mr.rejectionReason}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <View style={{ alignItems: 'flex-end', gap: 8 }}>
+                        <View style={{ backgroundColor: badgeBg, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: badgeColor }}>
+                            {statusLabel}
+                          </Text>
+                        </View>
+                        {mr.dayCount > 0 && mr.status !== 'DRAFT' ? (
+                          <TouchableOpacity
+                            style={[styles.createPlanPillBtn, { backgroundColor: '#0F766E' }]}
+                            onPress={() => {
+                              setRejectionReasonInput(mr.rejectionReason || '');
+                              setReviewTargetMR(mr);
+                            }}
+                          >
+                            <Ionicons name="checkmark-done-outline" size={14} color="#FFFFFF" />
+                            <Text style={styles.createPlanPillBtnText}>Review</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                    </View>
+                  </Card>
+                );
+              })
             )}
           </View>
-        ) : null}
+        ) : (
+          <>
+            {/* MR Tour Plan Status & Action Banner */}
+            <View
+              style={[
+                styles.noPlanAlertBox,
+                monthPlanStatus === 'APPROVED' && { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
+                monthPlanStatus === 'SUBMITTED' && { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' },
+                monthPlanStatus === 'REJECTED' && { backgroundColor: '#FEF2F2', borderColor: '#FECACA' },
+              ]}
+            >
+              <Ionicons
+                name={
+                  monthPlanStatus === 'APPROVED'
+                    ? 'checkmark-circle'
+                    : monthPlanStatus === 'SUBMITTED'
+                    ? 'time-outline'
+                    : monthPlanStatus === 'REJECTED'
+                    ? 'close-circle'
+                    : 'calendar-outline'
+                }
+                size={24}
+                color={
+                  monthPlanStatus === 'APPROVED'
+                    ? '#059669'
+                    : monthPlanStatus === 'SUBMITTED'
+                    ? '#2563EB'
+                    : monthPlanStatus === 'REJECTED'
+                    ? '#DC2626'
+                    : '#D97706'
+                }
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.noPlanAlertTitle}>
+                  {monthPlanStatus === 'APPROVED'
+                    ? `Approved · ${monthTitle}`
+                    : monthPlanStatus === 'SUBMITTED'
+                    ? `Pending RSM Approval · ${monthTitle}`
+                    : monthPlanStatus === 'REJECTED'
+                    ? `Rejected · ${monthTitle}`
+                    : monthPlanStatus === 'DRAFT'
+                    ? `Draft Saved · ${monthTitle}`
+                    : `No Tour Plan for ${monthTitle}`}
+                </Text>
+                <Text style={styles.noPlanAlertSub}>
+                  {monthPlanStatus === 'APPROVED'
+                    ? 'Your monthly Tour Plan has been approved by your RSM.'
+                    : monthPlanStatus === 'SUBMITTED'
+                    ? 'Submitted and awaiting RSM review/approval.'
+                    : monthPlanStatus === 'REJECTED'
+                    ? monthRejectionReason
+                      ? `Reason: "${monthRejectionReason}". Edit and resubmit.`
+                      : 'Rejected by RSM. Please edit and resubmit.'
+                    : monthPlanStatus === 'DRAFT'
+                    ? 'Draft saved locally & on server. Submit for RSM approval.'
+                    : 'Create and submit your monthly Tour Plan for RSM approval.'}
+                </Text>
+              </View>
+              {monthPlanStatus !== 'APPROVED' && (
+                <TouchableOpacity
+                  style={styles.createPlanPillBtn}
+                  onPress={() => setCreateModalVisible(true)}
+                >
+                  <Ionicons name="add-circle" size={15} color="#FFFFFF" />
+                  <Text style={styles.createPlanPillBtnText}>
+                    {hasMonthPlan ? 'Edit / Submit' : 'Create Plan'}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
 
         {viewMode === 'CALENDAR' ? (
           <>
@@ -533,14 +747,16 @@ export const TourPlanScreen: React.FC<{ onBack: () => void; onNavigate?: (s: str
             })}
           </View>
         )}
+          </>
+        )}
       </ScrollView>
 
-      {/* Bottom Action Button */}
-      {isManager ? (
+      {/* Bottom Action Button (MR creates/edits their own Tour Plan; RSM reviews/approves) */}
+      {!isManager && monthPlanStatus !== 'APPROVED' ? (
         <View style={styles.bottomBarFixed}>
           <TouchableOpacity style={styles.fullWidthBtn} onPress={() => setCreateModalVisible(true)}>
             <Text style={styles.fullWidthBtnText}>
-              {hasMonthPlan ? 'EDIT TOUR PLAN' : '➕ CREATE TOUR PLAN'}
+              {hasMonthPlan ? 'EDIT / RESUBMIT TOUR PLAN' : '➕ CREATE & SUBMIT TOUR PLAN'}
             </Text>
           </TouchableOpacity>
         </View>
@@ -718,16 +934,92 @@ export const TourPlanScreen: React.FC<{ onBack: () => void; onNavigate?: (s: str
             <TextInput style={styles.modalInput} value={newChemistTarget} keyboardType="numeric" onChangeText={setNewChemistTarget} />
 
             <View style={styles.modalBtnRow}>
-              <TouchableOpacity style={[styles.modalBtn, { backgroundColor: '#94A3B8' }]} onPress={() => setCreateModalVisible(false)}>
+              <TouchableOpacity
+                style={[styles.modalBtn, { backgroundColor: '#94A3B8' }]}
+                onPress={() => setCreateModalVisible(false)}
+                disabled={savingPlan}
+              >
                 <Text style={styles.modalBtnText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.modalBtn, { backgroundColor: '#2563EB' }]}
-                onPress={handleSaveMonthTourPlan}
+                style={[styles.modalBtn, { backgroundColor: '#F59E0B' }]}
+                onPress={() => handleSaveMonthTourPlan('DRAFT')}
+                disabled={savingPlan}
               >
-                <Text style={styles.modalBtnText}>Save Plan</Text>
+                <Text style={styles.modalBtnText}>{savingPlan ? '...' : 'Save Draft'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalBtn, { backgroundColor: '#0F766E' }]}
+                onPress={() => handleSaveMonthTourPlan('SUBMITTED')}
+                disabled={savingPlan}
+              >
+                <Text style={styles.modalBtnText}>{savingPlan ? 'Saving...' : 'Submit Plan'}</Text>
               </TouchableOpacity>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* RSM Review & Approval Modal */}
+      <Modal visible={Boolean(reviewTargetMR)} transparent animationType="slide">
+        <View style={styles.modalOverlay}>
+          <View style={styles.createModalBox}>
+            <Text style={styles.modalHeaderTitle}>
+              Review Tour Plan ({monthTitle})
+            </Text>
+            {reviewTargetMR ? (
+              <>
+                <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F172A' }}>
+                  {reviewTargetMR.employeeName} ({reviewTargetMR.employeeCode})
+                </Text>
+                <Text style={{ fontSize: 12, color: '#64748B', marginBottom: 8 }}>
+                  Status: {reviewTargetMR.status} · {reviewTargetMR.dayCount} days
+                </Text>
+
+                <ScrollView style={{ maxHeight: 170, borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 8, padding: 8, marginBottom: 10 }}>
+                  {(reviewTargetMR.days || []).map((d: any) => (
+                    <View key={d.date} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }}>
+                      <Text style={{ fontSize: 12, fontWeight: '600', color: '#334155' }}>{d.date}</Text>
+                      <Text style={{ fontSize: 12, color: '#0F172A', flex: 1, textAlign: 'right' }} numberOfLines={1}>
+                        {d.city}
+                      </Text>
+                    </View>
+                  ))}
+                </ScrollView>
+
+                <Text style={styles.modalFieldLabel}>Rejection Reason (required only if rejecting)</Text>
+                <TextInput
+                  style={styles.modalInput}
+                  value={rejectionReasonInput}
+                  onChangeText={setRejectionReasonInput}
+                  placeholder="e.g. Adjust Karimganj beat days"
+                />
+
+                <View style={styles.modalBtnRow}>
+                  <TouchableOpacity
+                    style={[styles.modalBtn, { backgroundColor: '#94A3B8' }]}
+                    onPress={() => setReviewTargetMR(null)}
+                    disabled={submittingReview}
+                  >
+                    <Text style={styles.modalBtnText}>Close</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.modalBtn, { backgroundColor: '#DC2626' }]}
+                    onPress={() => handleReviewMRPlan('REJECTED')}
+                    disabled={submittingReview}
+                  >
+                    <Text style={styles.modalBtnText}>{submittingReview ? '...' : 'Reject'}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.modalBtn, { backgroundColor: '#059669' }]}
+                    onPress={() => handleReviewMRPlan('APPROVED')}
+                    disabled={submittingReview}
+                  >
+                    <Text style={styles.modalBtnText}>{submittingReview ? '...' : 'Approve'}</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            ) : null}
           </View>
         </View>
       </Modal>
