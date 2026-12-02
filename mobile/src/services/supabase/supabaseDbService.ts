@@ -695,6 +695,17 @@ export class SupabaseDbService {
 
     if (!this.isConnected()) return;
 
+    const legacyHttpsSelfie =
+      att.selfieBase64OrUri &&
+      (att.selfieBase64OrUri.startsWith('http://') || att.selfieBase64OrUri.startsWith('https://'))
+        ? att.selfieBase64OrUri
+        : null;
+
+    const remotePhotoPath =
+      att.startWorkPhotoPath && !att.startWorkPhotoPath.startsWith('file://')
+        ? att.startWorkPhotoPath
+        : null;
+
     // Use only verified columns present in Supabase attendance table
     const payload: any = {
       id: att.id,
@@ -714,7 +725,10 @@ export class SupabaseDbService {
       accuracy_meters: att.accuracyMeters,
       is_mock_location: att.isMockLocation || false,
       battery_percentage: att.batteryPercentage || null,
-      selfie_url: att.selfieBase64OrUri || null,
+      selfie_url: legacyHttpsSelfie,
+      start_work_photo_path: remotePhotoPath,
+      start_work_photo_status: att.startWorkPhotoStatus || (remotePhotoPath ? 'UPLOADED' : 'PENDING_UPLOAD'),
+      start_work_photo_uploaded_at: att.startWorkPhotoUploadedAt || null,
       sync_status: 'SYNCED',
       server_id: att.serverId || att.id,
     };
@@ -763,34 +777,69 @@ export class SupabaseDbService {
   // 4B. PRODUCTION TELEMETRY & ON-DEMAND GPS REQUESTS
   // ==========================================
 
-  public static async recordLocationTelemetry(
+  public static async recordLocationTelemetryWithResult(
     record: LocationTelemetryRecord
-  ): Promise<boolean> {
-    if (!this.isConnected()) return false;
+  ): Promise<{ ok: boolean; retryable: boolean; status?: number; error?: string }> {
+    if (!this.isConnected()) {
+      return { ok: false, retryable: true, error: 'Offline' };
+    }
     try {
-      const payload = {
+      const payload: Record<string, any> = {
         employee_id: record.employee_id,
         user_id: record.user_id || null,
-        tracking_session_id: record.tracking_session_id || null,
+        attendance_id: record.attendance_id || record.tracking_session_id || null,
+        tracking_session_id: record.tracking_session_id || record.attendance_id || null,
         latitude: record.latitude,
         longitude: record.longitude,
         accuracy_meters: record.accuracy_meters || 0,
-        altitude_meters: record.altitude_meters || null,
-        speed_mps: record.speed_mps || null,
-        bearing_degrees: record.bearing_degrees || null,
-        battery_percentage: record.battery_percentage || null,
+        altitude_meters: record.altitude_meters ?? null,
+        speed_mps: record.speed_mps ?? null,
+        bearing_degrees: record.bearing_degrees ?? null,
+        battery_percentage: record.battery_percentage ?? null,
         provider: record.provider || 'fused',
         source: record.source || 'SCHEDULED',
         recorded_at: record.recorded_at,
         sync_status: 'SYNCED',
       };
+      if (record.id) {
+        payload.id = record.id;
+      }
 
-      // 1. Append to location_telemetry table
-      fetch(`${SUPABASE_CONFIG.url}/rest/v1/location_telemetry`, {
-        method: 'POST',
-        headers: await this.getHeaders(),
-        body: JSON.stringify(payload),
-      }).catch(err => console.warn('[Supabase] location_telemetry append error:', err));
+      const postTelemetry = async (headers: Record<string, string>) =>
+        await fetch(`${SUPABASE_CONFIG.url}/rest/v1/location_telemetry`, {
+          method: 'POST',
+          headers: {
+            ...headers,
+            Prefer: 'resolution=merge-duplicates',
+          },
+          body: JSON.stringify(payload),
+        });
+
+      let headers = await this.getHeaders();
+      let res = await postTelemetry(headers);
+
+      if (res.status === 401) {
+        const refreshed = await AuthService.refreshSession();
+        if (refreshed) {
+          headers = {
+            ...headers,
+            Authorization: `Bearer ${refreshed}`,
+          };
+          res = await postTelemetry(headers);
+        }
+      }
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const retryable = res.status === 401 || res.status === 429 || res.status >= 500;
+        console.warn('[Supabase] location_telemetry HTTP error:', res.status, errText);
+        return {
+          ok: false,
+          retryable,
+          status: res.status,
+          error: `HTTP ${res.status}: ${errText}`,
+        };
+      }
 
       // 2. Update latest coordinates on attendance cache
       await this.updateEmployeeLiveLocation(
@@ -800,11 +849,22 @@ export class SupabaseDbService {
         record.accuracy_meters
       );
 
-      return true;
-    } catch (err) {
+      return { ok: true, retryable: false, status: res.status };
+    } catch (err: any) {
       console.warn('[Supabase] recordLocationTelemetry error:', err);
-      return false;
+      return {
+        ok: false,
+        retryable: true,
+        error: err?.message || 'Network error',
+      };
     }
+  }
+
+  public static async recordLocationTelemetry(
+    record: LocationTelemetryRecord
+  ): Promise<boolean> {
+    const res = await this.recordLocationTelemetryWithResult(record);
+    return res.ok;
   }
 
   public static async getLatestEmployeeTelemetry(

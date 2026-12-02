@@ -389,6 +389,8 @@ export interface POBOrder {
 
 export type WorkingRouteCategory = 'HQ' | 'EXTENSION' | 'OUTSTATION' | 'OTHER';
 
+export type StartWorkPhotoStatus = 'PENDING_UPLOAD' | 'UPLOADING' | 'UPLOADED' | 'FAILED';
+
 export interface AttendanceRecord {
   id: string;
   serverId?: string;
@@ -406,6 +408,10 @@ export interface AttendanceRecord {
   longitude: number;
   accuracyMeters: number;
   selfieBase64OrUri: string;
+  startWorkPhotoLocalUri?: string | null;
+  startWorkPhotoPath?: string | null;
+  startWorkPhotoStatus?: StartWorkPhotoStatus;
+  startWorkPhotoUploadedAt?: string | null;
   isMockLocation: boolean;
   batteryPercentage: number;
   status: 'PUNCHED_IN' | 'PUNCHED_OUT';
@@ -416,6 +422,7 @@ export interface AttendanceRecord {
 export interface TelemetryLogPoint {
   id: string;
   employeeId: string;
+  attendanceId?: string;
   latitude: number;
   longitude: number;
   accuracyMeters: number;
@@ -423,6 +430,9 @@ export interface TelemetryLogPoint {
   batteryPercentage: number;
   isMockLocation: boolean;
   capturedAt: string;
+  attempts?: number;
+  nextRetryAt?: number;
+  lastError?: string;
   syncStatus: 'PENDING' | 'SYNCING' | 'SYNCED' | 'FAILED';
 }
 
@@ -430,6 +440,7 @@ export interface LocationTelemetryRecord {
   id?: string;
   employee_id: string;
   user_id?: string;
+  attendance_id?: string;
   tracking_session_id?: string;
   latitude: number;
   longitude: number;
@@ -458,7 +469,17 @@ export interface LocationRequestRecord {
   expires_at?: string;
 }
 
-export type SyncEntityType = 'ATTENDANCE' | 'VISIT' | 'POB_ORDER' | 'TELEMETRY' | 'ROUTE_REQUEST' | 'TOUR_PLAN' | 'EXPENSE' | 'DOCTOR' | 'DOCTOR_UPDATE';
+export type SyncEntityType =
+  | 'ATTENDANCE'
+  | 'ATTENDANCE_PHOTO'
+  | 'VISIT'
+  | 'POB_ORDER'
+  | 'TELEMETRY'
+  | 'ROUTE_REQUEST'
+  | 'TOUR_PLAN'
+  | 'EXPENSE'
+  | 'DOCTOR'
+  | 'DOCTOR_UPDATE';
 
 export interface SyncQueueItem {
   id: string;

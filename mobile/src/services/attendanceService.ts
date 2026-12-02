@@ -4,7 +4,7 @@ import { SyncService } from './sync/syncService';
 import { AuthService } from './authService';
 import { RouteService } from './routeService';
 import { SupabaseDbService } from './supabase/supabaseDbService';
-import { SupabaseStorageService } from './supabase/supabaseStorageService';
+import { SupabaseStorageService, ATTENDANCE_PHOTO_BUCKET, buildAttendancePhotoPath } from './supabase/supabaseStorageService';
 import { getBusinessDateStr } from '../utils/dateUtils';
 
 export class AttendanceService {
@@ -88,29 +88,20 @@ export class AttendanceService {
     }
 
     const cleanCode = (user?.employeeCode || user?.id || 'MR').replace(/[^a-zA-Z0-9_-]/g, '_');
-    // Deterministic collision-resistant ID per employee per business date
-    const deterministicId = `att_in_${cleanCode}_${today}`;
+    const canonicalEmpId = user?.id || `usr-${cleanCode.toLowerCase()}`;
+    const attendanceId =
+      typeof (globalThis as any)?.crypto?.randomUUID === 'function'
+        ? (globalThis as any).crypto.randomUUID()
+        : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+            const r = (Math.random() * 16) | 0;
+            const v = c === 'x' ? r : (r & 0x3) | 0x8;
+            return v.toString(16);
+          });
 
-    // Upload front selfie to Supabase Cloud Storage if online
-    let resolvedSelfieUrl = params.selfieUri;
-    try {
-      if (SupabaseDbService.isConnected() && params.selfieUri && !params.selfieUri.startsWith('http')) {
-        const uploadRes = await SupabaseStorageService.uploadAttendanceSelfie({
-          localUri: params.selfieUri,
-          employeeCode: cleanCode,
-          date: today,
-        });
-        if (uploadRes.success && uploadRes.publicUrl) {
-          resolvedSelfieUrl = uploadRes.publicUrl;
-        }
-      }
-    } catch (uploadErr) {
-      console.warn('[AttendanceService] Cloud selfie upload deferred to sync queue:', uploadErr);
-    }
-
+    const isRemoteSelfie = Boolean(params.selfieUri && (params.selfieUri.startsWith('http://') || params.selfieUri.startsWith('https://')));
     const newRecord: AttendanceRecord = {
-      id: deterministicId,
-      employeeId: user?.id || `usr-${cleanCode.toLowerCase()}`,
+      id: attendanceId,
+      employeeId: canonicalEmpId,
       employeeName: user?.name || 'Field Representative',
       date: today,
       punchInTimestamp: now.toISOString(),
@@ -122,38 +113,88 @@ export class AttendanceService {
       latitude: params.latitude,
       longitude: params.longitude,
       accuracyMeters: params.accuracyMeters,
-      selfieBase64OrUri: resolvedSelfieUrl,
+      selfieBase64OrUri: isRemoteSelfie ? params.selfieUri : '',
+      startWorkPhotoLocalUri: isRemoteSelfie ? null : params.selfieUri,
+      startWorkPhotoPath: null,
+      startWorkPhotoStatus: isRemoteSelfie ? 'UPLOADED' : 'PENDING_UPLOAD',
+      startWorkPhotoUploadedAt: isRemoteSelfie ? now.toISOString() : null,
       isMockLocation: params.isMockLocation,
       batteryPercentage: 94,
       status: 'PUNCHED_IN',
-      syncStatus: 'PENDING'
+      syncStatus: 'PENDING',
     };
 
-    // Update local storage without duplicates
+    // Save local attendance & photo URI first (offline-first)
     const records = await StorageService.getItem<AttendanceRecord[]>(STORAGE_KEYS.ATTENDANCE_LOCAL, []);
-    const deduped = [newRecord, ...records.filter(r => r.id !== deterministicId && !(r.date === today && r.employeeId === newRecord.employeeId))];
+    const deduped = [newRecord, ...records.filter(r => r.id !== attendanceId && !(r.date === today && r.employeeId === newRecord.employeeId))];
     await StorageService.setItem(STORAGE_KEYS.ATTENDANCE_LOCAL, deduped);
 
-    // Direct real-time persistence to Supabase
+    // Enqueue photo upload (if local file) and attendance sync
+    if (!isRemoteSelfie && params.selfieUri) {
+      await SyncService.enqueue('ATTENDANCE_PHOTO', {
+        id: `photo_${attendanceId}`,
+        attendanceId,
+        employeeId: canonicalEmpId,
+        localUri: params.selfieUri,
+        storageBucket: ATTENDANCE_PHOTO_BUCKET,
+        storagePath: buildAttendancePhotoPath(canonicalEmpId, attendanceId),
+        syncStatus: 'PENDING',
+      });
+    }
+    await SyncService.enqueue('ATTENDANCE', newRecord);
+
+    // Attempt immediate upload + remote sync when online
     if (SupabaseDbService.isConnected()) {
       try {
+        if (!isRemoteSelfie && params.selfieUri) {
+          newRecord.startWorkPhotoStatus = 'UPLOADING';
+          deduped[0] = { ...newRecord };
+          await StorageService.setItem(STORAGE_KEYS.ATTENDANCE_LOCAL, deduped);
+
+          const uploadRes = await SupabaseStorageService.uploadAttendancePhoto({
+            localUri: params.selfieUri,
+            employeeId: canonicalEmpId,
+            attendanceId,
+          });
+
+          if (uploadRes.success && uploadRes.path) {
+            newRecord.startWorkPhotoPath = uploadRes.path;
+            newRecord.startWorkPhotoStatus = 'UPLOADED';
+            newRecord.startWorkPhotoUploadedAt = uploadRes.uploadedAt || new Date().toISOString();
+            console.log(`[Attendance] photo status=UPLOADED`);
+            await SyncService.markAttendancePhotoSynced(attendanceId, uploadRes.path, newRecord.startWorkPhotoUploadedAt);
+          } else {
+            newRecord.startWorkPhotoStatus = uploadRes.retryable === false ? 'FAILED' : 'PENDING_UPLOAD';
+            deduped[0] = { ...newRecord };
+            await StorageService.setItem(STORAGE_KEYS.ATTENDANCE_LOCAL, deduped);
+          }
+        }
+
         await SupabaseDbService.recordAttendance(newRecord);
         newRecord.syncStatus = 'SYNCED';
-        // Update local status as well
-        deduped[0].syncStatus = 'SYNCED';
+        deduped[0] = { ...newRecord };
         await StorageService.setItem(STORAGE_KEYS.ATTENDANCE_LOCAL, deduped);
+        await SyncService.enqueue('ATTENDANCE', newRecord);
+        console.log('[Sync] attendance synced');
+
+        // Cleanup temporary local file ONLY after BOTH Storage upload AND remote DB sync succeed
+        if (newRecord.startWorkPhotoStatus === 'UPLOADED' && newRecord.startWorkPhotoPath && newRecord.startWorkPhotoLocalUri) {
+          await SupabaseStorageService.cleanupLocalPhoto(newRecord.startWorkPhotoLocalUri);
+          newRecord.startWorkPhotoLocalUri = null;
+          deduped[0] = { ...newRecord };
+          await StorageService.setItem(STORAGE_KEYS.ATTENDANCE_LOCAL, deduped);
+        }
       } catch (e) {
-        console.warn('[AttendanceService] Direct Supabase push failed, falling back to sync queue:', e);
+        console.warn('[AttendanceService] Direct Supabase sync deferred to queue:', e);
         newRecord.syncStatus = 'PENDING';
+        deduped[0] = { ...newRecord };
+        await StorageService.setItem(STORAGE_KEYS.ATTENDANCE_LOCAL, deduped);
       }
     }
 
-    // Start background telemetry
+    // Start background telemetry bound to this attendance session
     const { BackgroundTelemetryManager } = require('./location/backgroundTelemetry');
-    await BackgroundTelemetryManager.startTracking();
-
-    // Enqueue in cloud sync queue with idempotency
-    await SyncService.enqueue('ATTENDANCE', newRecord);
+    await BackgroundTelemetryManager.startTracking(attendanceId);
 
     return newRecord;
   }

@@ -114,16 +114,73 @@ export class SyncService {
     };
   }
 
+  public static async markAttendancePhotoSynced(
+    attendanceId: string,
+    storagePath: string,
+    uploadedAt: string
+  ): Promise<void> {
+    const queue = await this.getQueue();
+    let changed = false;
+
+    for (const item of queue) {
+      if (item.entityType === 'ATTENDANCE_PHOTO' && item.payload?.attendanceId === attendanceId) {
+        item.status = 'SYNCED';
+        item.payload.storagePath = storagePath;
+        item.payload.uploadedAt = uploadedAt;
+        item.payload.syncStatus = 'SYNCED';
+        delete item.lastError;
+        changed = true;
+      } else if (item.entityType === 'ATTENDANCE' && item.payload?.id === attendanceId) {
+        item.payload.startWorkPhotoPath = storagePath;
+        item.payload.startWorkPhotoStatus = 'UPLOADED';
+        item.payload.startWorkPhotoUploadedAt = uploadedAt;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      await StorageService.setItem(STORAGE_KEYS.OFFLINE_SYNC_QUEUE, queue);
+      this.notifyListeners();
+    }
+
+    await this.updateLocalAttendancePhotoState(attendanceId, {
+      startWorkPhotoPath: storagePath,
+      startWorkPhotoStatus: 'UPLOADED',
+      startWorkPhotoUploadedAt: uploadedAt,
+    });
+  }
+
+  private static async updateLocalAttendancePhotoState(
+    attendanceId: string,
+    patch: Partial<AttendanceRecord>
+  ): Promise<void> {
+    try {
+      const records = await StorageService.getItem<AttendanceRecord[]>(STORAGE_KEYS.ATTENDANCE_LOCAL, []);
+      const idx = records.findIndex((r) => r.id === attendanceId);
+      if (idx >= 0) {
+        records[idx] = { ...records[idx], ...patch };
+        await StorageService.setItem(STORAGE_KEYS.ATTENDANCE_LOCAL, records);
+      }
+    } catch {}
+  }
+
   public static async processQueue(): Promise<{ processedCount: number; failedCount: number }> {
     if (this.isSyncing) return { processedCount: 0, failedCount: 0 };
     this.isSyncing = true;
 
     const queue = await this.getQueue();
+    // Ensure ATTENDANCE_PHOTO items are processed before ATTENDANCE items
+    const orderedQueue = [
+      ...queue.filter((q) => q.entityType === 'ATTENDANCE_PHOTO'),
+      ...queue.filter((q) => q.entityType !== 'ATTENDANCE_PHOTO'),
+    ];
     let processedCount = 0;
     let failedCount = 0;
 
-    for (const item of queue) {
-      if (item.status === 'SYNCED' || (item.entityType === 'EXPENSE' && item.status === 'FAILED')) continue;
+    for (const item of orderedQueue) {
+      if (item.status === 'SYNCED') continue;
+      if ((item.entityType === 'EXPENSE' || item.entityType === 'ATTENDANCE_PHOTO') && item.status === 'FAILED') continue;
+      if (item.payload?.nextRetryAt && Date.now() < Number(item.payload.nextRetryAt)) continue;
 
       item.status = 'SYNCING';
       this.notifyListeners();
@@ -134,28 +191,96 @@ export class SyncService {
         item.payload.syncStatus = 'SYNCED';
 
         // Serverless Dispatch: Supabase PostgreSQL
-        if (item.entityType === 'VISIT') {
+        if (item.entityType === 'ATTENDANCE_PHOTO') {
+          const attId = item.payload?.attendanceId;
+          const empId = item.payload?.employeeId;
+          const localUri = item.payload?.localUri;
+          await this.updateLocalAttendancePhotoState(attId, { startWorkPhotoStatus: 'UPLOADING' });
+
+          const uploadRes = await SupabaseStorageService.uploadAttendancePhoto({
+            localUri,
+            employeeId: empId,
+            attendanceId: attId,
+          });
+
+          if (!uploadRes.success || !uploadRes.path) {
+            item.payload.syncStatus = 'PENDING';
+            item.payload.lastErrorCategory = uploadRes.errorCategory;
+            item.lastError = uploadRes.error || 'Photo upload failed';
+
+            if (uploadRes.retryable === false) {
+              item.status = 'FAILED';
+              await this.updateLocalAttendancePhotoState(attId, { startWorkPhotoStatus: 'FAILED' });
+            } else {
+              item.retryCount += 1;
+              const backoffMs = Math.min(300000, 10000 * Math.pow(2, Math.max(0, item.retryCount - 1)));
+              item.payload.nextRetryAt = Date.now() + backoffMs;
+              item.status = 'PENDING';
+              await this.updateLocalAttendancePhotoState(attId, { startWorkPhotoStatus: 'PENDING_UPLOAD' });
+            }
+            failedCount++;
+            this.notifyListeners();
+            continue;
+          }
+
+          const uploadedAt = uploadRes.uploadedAt || new Date().toISOString();
+          item.payload.storagePath = uploadRes.path;
+          item.payload.uploadedAt = uploadedAt;
+          delete item.payload.nextRetryAt;
+          delete item.lastError;
+          await this.updateLocalAttendancePhotoState(attId, {
+            startWorkPhotoPath: uploadRes.path,
+            startWorkPhotoStatus: 'UPLOADED',
+            startWorkPhotoUploadedAt: uploadedAt,
+          });
+
+          // Propagate remote path to any queued ATTENDANCE item for the same attendanceId
+          for (const q of queue) {
+            if (q.entityType === 'ATTENDANCE' && q.payload?.id === attId) {
+              q.payload.startWorkPhotoPath = uploadRes.path;
+              q.payload.startWorkPhotoStatus = 'UPLOADED';
+              q.payload.startWorkPhotoUploadedAt = uploadedAt;
+            }
+          }
+        } else if (item.entityType === 'VISIT') {
           await SupabaseDbService.recordVisit(item.payload);
         } else if (item.entityType === 'DOCTOR') {
           await SupabaseDbService.addDoctor(item.payload);
         } else if (item.entityType === 'DOCTOR_UPDATE') {
           await SupabaseDbService.updateDoctor(item.payload.id, item.payload);
         } else if (item.entityType === 'ATTENDANCE') {
-          if (item.payload?.selfieBase64OrUri && typeof item.payload.selfieBase64OrUri === 'string' && item.payload.selfieBase64OrUri.startsWith('file://')) {
-            try {
-              const uploadRes = await SupabaseStorageService.uploadAttendanceSelfie({
-                localUri: item.payload.selfieBase64OrUri,
-                employeeCode: item.payload.employeeId || 'MR',
-                date: item.payload.date || new Date().toISOString().split('T')[0],
-              });
-              if (uploadRes.success && uploadRes.publicUrl) {
-                item.payload.selfieBase64OrUri = uploadRes.publicUrl;
-              }
-            } catch (uErr) {
-              console.warn('[SyncService] Background selfie upload deferred:', uErr);
+          const localUri = item.payload?.startWorkPhotoLocalUri;
+          if (localUri && typeof localUri === 'string' && localUri.startsWith('file://') && !item.payload?.startWorkPhotoPath) {
+            const uploadRes = await SupabaseStorageService.uploadAttendancePhoto({
+              localUri,
+              employeeId: item.payload.employeeId || 'MR',
+              attendanceId: item.payload.id,
+            });
+            if (uploadRes.success && uploadRes.path) {
+              item.payload.startWorkPhotoPath = uploadRes.path;
+              item.payload.startWorkPhotoStatus = 'UPLOADED';
+              item.payload.startWorkPhotoUploadedAt = uploadRes.uploadedAt || new Date().toISOString();
+            } else {
+              item.payload.startWorkPhotoStatus = uploadRes.retryable === false ? 'FAILED' : 'PENDING_UPLOAD';
             }
           }
           await SupabaseDbService.recordAttendance(item.payload);
+
+          // Cleanup local file ONLY when both Storage upload AND remote DB sync succeeded
+          if (
+            item.payload?.startWorkPhotoStatus === 'UPLOADED' &&
+            item.payload?.startWorkPhotoPath &&
+            localUri
+          ) {
+            await SupabaseStorageService.cleanupLocalPhoto(localUri);
+            item.payload.startWorkPhotoLocalUri = null;
+            await this.updateLocalAttendancePhotoState(item.payload.id, {
+              startWorkPhotoLocalUri: null,
+              startWorkPhotoPath: item.payload.startWorkPhotoPath,
+              startWorkPhotoStatus: 'UPLOADED',
+              startWorkPhotoUploadedAt: item.payload.startWorkPhotoUploadedAt,
+            });
+          }
         } else if (item.entityType === 'POB_ORDER') {
           await SupabaseDbService.submitOrder(item.payload);
         } else if (item.entityType === 'EXPENSE') {
@@ -202,6 +327,11 @@ export class SyncService {
     await StorageService.setItem(STORAGE_KEYS.OFFLINE_SYNC_QUEUE, queue);
     const nowIso = new Date().toISOString();
     await this.setLastSyncTime(nowIso);
+
+    try {
+      const { BackgroundTelemetryManager } = require('../location/backgroundTelemetry');
+      await BackgroundTelemetryManager.flushTelemetryQueue();
+    } catch {}
 
     this.isSyncing = false;
     this.notifyListeners();

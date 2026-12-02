@@ -46,6 +46,9 @@ interface AttendanceRow {
   is_mock_location: boolean;
   battery_percentage: number | null;
   selfie_url: string | null;
+  start_work_photo_path?: string | null;
+  start_work_photo_status?: string | null;
+  start_work_photo_uploaded_at?: string | null;
   sync_status: string;
   server_id?: string;
   created_at: string;
@@ -54,6 +57,7 @@ interface AttendanceRow {
 export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUser }) => {
   // Core Records State
   const [records, setRecords] = useState<AttendanceRow[]>([]);
+  const [signedPhotoUrls, setSignedPhotoUrls] = useState<Record<string, string>>({});
   const [totalCount, setTotalCount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [usersMap, setUsersMap] = useState<Record<string, { role: UserRole; name: string; code: string; territory?: string }>>({});
@@ -114,6 +118,26 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
 
       setRecords(filtered);
       setTotalCount(count);
+
+      // Resolve signed URLs for private attendance-photos objects
+      const toSign = filtered.filter(
+        (r) => r.start_work_photo_path && !r.start_work_photo_path.startsWith('file://')
+      );
+      if (toSign.length > 0) {
+        const pairs = await Promise.all(
+          toSign.map(async (r) => {
+            const signed = await SupabaseService.getAttendancePhotoSignedUrl(r.start_work_photo_path!);
+            return signed ? [r.id, signed] as const : null;
+          })
+        );
+        const map: Record<string, string> = {};
+        pairs.forEach((p) => {
+          if (p) map[p[0]] = p[1];
+        });
+        if (Object.keys(map).length > 0) {
+          setSignedPhotoUrls((prev) => ({ ...prev, ...map }));
+        }
+      }
     } catch (err) {
       console.error('[GeoAttendanceView] Error loading attendance:', err);
     } finally {
@@ -407,8 +431,11 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
                     ? new Date(row.punch_out_timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                     : '--:--';
 
-                  const hasRemoteSelfie = isRemoteCloudUrl(row.selfie_url);
-                  const hasLocalSelfie = isLocalDeviceUri(row.selfie_url);
+                  const resolvedPhotoUrl =
+                    signedPhotoUrls[row.id] ||
+                    (isRemoteCloudUrl(row.selfie_url) ? row.selfie_url : null);
+                  const hasRemoteSelfie = Boolean(resolvedPhotoUrl);
+                  const hasLocalSelfie = !hasRemoteSelfie && isLocalDeviceUri(row.selfie_url);
 
                   return (
                     <tr 
@@ -493,7 +520,7 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
                               title="Click to view full-size selfie"
                             >
                               <img 
-                                src={row.selfie_url!} 
+                                src={resolvedPhotoUrl!} 
                                 alt="Selfie" 
                                 className="w-full h-full object-cover"
                                 onError={(e) => {
@@ -624,7 +651,7 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
 
             {/* Image Canvas Container */}
             <div className="p-4 bg-slate-900 flex-1 flex items-center justify-center relative overflow-hidden min-h-[300px]">
-              {isRemoteCloudUrl(activeSelfieModal.selfie_url) ? (
+              {(signedPhotoUrls[activeSelfieModal.id] || isRemoteCloudUrl(activeSelfieModal.selfie_url)) ? (
                 <>
                   {imageLoading && (
                     <div className="absolute inset-0 flex items-center justify-center bg-slate-900/60 z-10">
@@ -643,7 +670,7 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
                   ) : (
                     <div className="overflow-auto max-h-[460px] max-w-full flex items-center justify-center">
                       <img 
-                        src={activeSelfieModal.selfie_url!}
+                        src={(signedPhotoUrls[activeSelfieModal.id] || activeSelfieModal.selfie_url)!}
                         alt={`Attendance Selfie of ${activeSelfieModal.employee_name}`}
                         style={{ transform: `scale(${zoomLevel})`, transformOrigin: 'center' }}
                         className="rounded-lg max-h-[420px] object-contain transition-transform duration-200"
@@ -705,9 +732,9 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
                 </button>
               </div>
 
-              {isRemoteCloudUrl(activeSelfieModal.selfie_url) && (
+              {(signedPhotoUrls[activeSelfieModal.id] || isRemoteCloudUrl(activeSelfieModal.selfie_url)) && (
                 <a
-                  href={activeSelfieModal.selfie_url!}
+                  href={(signedPhotoUrls[activeSelfieModal.id] || activeSelfieModal.selfie_url)!}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="neu-btn flex items-center gap-1 px-3 py-1.5 rounded-lg text-[#137F83] font-bold text-xs cursor-pointer"
@@ -798,17 +825,17 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
                   <Camera className="w-3.5 h-3.5 text-[#137F83]" />
                   Start Work Photo
                 </h4>
-                {isRemoteCloudUrl(activeDetailRecord.selfie_url) && (
+                {(signedPhotoUrls[activeDetailRecord.id] || isRemoteCloudUrl(activeDetailRecord.selfie_url)) && (
                   <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
                     Cloud Synced
                   </span>
                 )}
               </div>
 
-              {isRemoteCloudUrl(activeDetailRecord.selfie_url) ? (
+              {(signedPhotoUrls[activeDetailRecord.id] || isRemoteCloudUrl(activeDetailRecord.selfie_url)) ? (
                 <div className="rounded-xl overflow-hidden border border-[#DCE4EB] bg-slate-900 relative group">
                   <img 
-                    src={activeDetailRecord.selfie_url!} 
+                    src={(signedPhotoUrls[activeDetailRecord.id] || activeDetailRecord.selfie_url)!} 
                     alt="Start Work Selfie" 
                     className="w-full h-48 object-cover group-hover:scale-105 transition-transform cursor-pointer"
                     onClick={() => {

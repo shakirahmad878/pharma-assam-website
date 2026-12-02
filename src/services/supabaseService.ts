@@ -708,9 +708,9 @@ export class SupabaseService {
         query += `&date=lte.${encodeURIComponent(options.endDate)}`;
       }
       if (options.selfieFilter === 'HAS_SELFIE') {
-        query += `&not.selfie_url.is.null`;
+        query += `&or=(start_work_photo_path.not.is.null,selfie_url.not.is.null)`;
       } else if (options.selfieFilter === 'NO_SELFIE') {
-        query += `&selfie_url.is.null`;
+        query += `&start_work_photo_path.is.null&selfie_url.is.null`;
       }
       if (options.search) {
         query += `&or=(employee_name.ilike.*${encodeURIComponent(options.search)}*,employee_id.ilike.*${encodeURIComponent(options.search)}*)`;
@@ -744,6 +744,58 @@ export class SupabaseService {
     } catch (err) {
       console.warn('[SupabaseService] fetchAttendancePaginated error:', err);
       return { records: [], totalCount: 0 };
+    }
+  }
+
+  public static async getAttendancePhotoSignedUrl(
+    storagePath: string,
+    expiresInSeconds: number = 3600
+  ): Promise<string | null> {
+    if (!this.isConnected() || !storagePath || storagePath.startsWith('file://')) return null;
+    try {
+      const cleanPath = storagePath.replace(/^\/+/, '');
+      const encodedPath = cleanPath
+        .split('/')
+        .map((seg) => encodeURIComponent(seg))
+        .join('/');
+
+      let adminToken: string | null = null;
+      try {
+        const exp = Number(localStorage.getItem('reppulse_admin_supabase_token_exp') || '0');
+        const tok = localStorage.getItem('reppulse_admin_supabase_token');
+        if (tok && (!exp || Date.now() < exp * 1000 - 30000)) {
+          adminToken = tok;
+        }
+      } catch {}
+
+      const headers: Record<string, string> = adminToken
+        ? {
+            apikey: SUPABASE_CONFIG.apiKey,
+            Authorization: `Bearer ${adminToken}`,
+            'Content-Type': 'application/json',
+          }
+        : this.getHeaders();
+
+      const res = await fetch(
+        `${SUPABASE_CONFIG.url}/storage/v1/object/sign/attendance-photos/${encodedPath}`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ expiresIn: expiresInSeconds }),
+        }
+      );
+
+      if (!res.ok) return null;
+      const data = await res.json();
+      const rawSigned = data?.signedURL || data?.signedUrl;
+      if (!rawSigned) return null;
+      if (rawSigned.startsWith('http://') || rawSigned.startsWith('https://')) {
+        return rawSigned;
+      }
+      return `${SUPABASE_CONFIG.url}/storage/v1${rawSigned.startsWith('/') ? '' : '/'}${rawSigned}`;
+    } catch (err) {
+      console.warn('[SupabaseService] getAttendancePhotoSignedUrl error:', err);
+      return null;
     }
   }
 

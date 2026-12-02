@@ -331,13 +331,33 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
                       </div>
                     </div>
 
-                    <div className="mt-3 p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs">
+                    <div className="mt-3 p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1.5">
                       <div className="text-slate-300 flex items-center gap-2">
                         <Navigation className="w-3.5 h-3.5 text-teal-400 shrink-0" />
                         <span>
                           Coordinates: {displayLat.toFixed(5)}, {displayLng.toFixed(5)} ({displayTerritory})
                         </span>
                       </div>
+                      {(() => {
+                        const rawTs = currentLog?.timestamp || matchedAttendance?.punch_in_timestamp;
+                        const parsedMs = rawTs ? new Date(rawTs).getTime() : NaN;
+                        const ageMin = Number.isFinite(parsedMs)
+                          ? Math.max(0, Math.round((Date.now() - parsedMs) / 60000))
+                          : null;
+                        const isStale = ageMin !== null && ageMin > 25;
+                        const acc = currentLog?.accuracyMeters ?? matchedAttendance?.accuracy_meters;
+                        return (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 pt-1 border-t border-slate-800/80">
+                            <span>
+                              {acc ? `Accuracy: ±${Math.round(acc)}m` : 'Accuracy: --'} ·{' '}
+                              {rawTs ? `Captured: ${new Date(rawTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'Captured: --'}
+                            </span>
+                            <span className={`font-bold px-2 py-0.5 rounded ${isStale ? 'bg-amber-950 text-amber-300 border border-amber-700/60' : 'bg-teal-950 text-teal-300 border border-teal-700/50'}`}>
+                              {ageMin !== null ? (isStale ? `STALE (${ageMin}m ago)` : `${ageMin}m ago`) : 'Age: --'}
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </>
                 )}

@@ -855,6 +855,10 @@ export class AuthService {
       const { NotificationService } = require('./notificationService');
       NotificationService.resetSession();
     } catch {}
+    try {
+      const { BackgroundTelemetryManager } = require('./location/backgroundTelemetry');
+      await BackgroundTelemetryManager.stopTracking();
+    } catch {}
     await this.clearSupabaseSession();
     await StorageService.removeItem(STORAGE_KEYS.AUTH_SESSION);
   }
