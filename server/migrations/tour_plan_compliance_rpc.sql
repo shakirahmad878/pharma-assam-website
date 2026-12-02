@@ -14,6 +14,7 @@ DECLARE
   v_uid UUID := auth.uid();
   v_emp_id TEXT;
   v_emp_code TEXT;
+  v_emp_role TEXT;
   v_ist_date DATE := (NOW() AT TIME ZONE 'Asia/Kolkata')::date;
   v_day INT := EXTRACT(DAY FROM v_ist_date)::int;
   v_cur_month INT := EXTRACT(MONTH FROM v_ist_date)::int;
@@ -33,8 +34,8 @@ BEGIN
     );
   END IF;
 
-  SELECT e.id, UPPER(TRIM(e.employee_code))
-    INTO v_emp_id, v_emp_code
+  SELECT e.id, UPPER(TRIM(e.employee_code)), UPPER(TRIM(COALESCE(e.role::TEXT, '')))
+    INTO v_emp_id, v_emp_code, v_emp_role
   FROM public.employees e
   WHERE e.auth_user_id = v_uid
     AND e.is_active = TRUE
@@ -63,6 +64,25 @@ BEGIN
   ELSE
     v_target_month := v_cur_month;
     v_target_year := v_cur_year;
+  END IF;
+
+  -- Upper-management / office-based roles are exempt from field Tour Plan compliance.
+  IF v_emp_role IN ('DIRECTOR', 'SUPER_ADMIN', 'HR_MANAGER', 'REGIONAL_MANAGER') THEN
+    RETURN jsonb_build_object(
+      'authenticated', TRUE,
+      'employee_code', v_emp_code,
+      'role', v_emp_role,
+      'exempt', TRUE,
+      'server_date', to_char(v_ist_date, 'YYYY-MM-DD'),
+      'server_day', v_day,
+      'current_month', v_cur_month,
+      'current_year', v_cur_year,
+      'target_month', v_target_month,
+      'target_year', v_target_year,
+      'has_plan', TRUE,
+      'state', 'COMPLIANT',
+      'is_locked', FALSE
+    );
   END IF;
 
   SELECT EXISTS (

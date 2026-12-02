@@ -2130,6 +2130,110 @@ export class SupabaseDbService {
     }
   }
 
+  private static parseTourDateParts(dateStr: string): {
+    year: number;
+    month: number;
+    day: number;
+    dayOfWeek: string;
+  } {
+    const parts = (dateStr || '').split('-').map((p) => parseInt(p, 10));
+    const year = parts[0] || new Date().getFullYear();
+    const month = parts[1] || new Date().getMonth() + 1;
+    const day = parts[2] || new Date().getDate();
+    const localDate = new Date(year, month - 1, day);
+    const dayOfWeek = localDate.toLocaleDateString('en-US', { weekday: 'short' });
+    return { year, month, day, dayOfWeek };
+  }
+
+  public static async saveTourPlanBatch(
+    plans: Array<{
+      employeeId: string;
+      employeeCode: string;
+      employeeName: string;
+      date: string;
+      city: string;
+      type?: string;
+      routeId?: string;
+      routeType?: string;
+      notes?: string;
+      status?: string;
+    }>
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!plans || plans.length === 0) {
+      return { ok: false, error: 'No Tour Plan days provided.' };
+    }
+    if (!this.isConnected()) {
+      return { ok: false, error: 'Internet connection is required to submit your Tour Plan.' };
+    }
+
+    const currentUser = AuthService.getCurrentUser();
+    const cleanCode = (plans[0].employeeCode || currentUser?.employeeCode || '').trim().toUpperCase();
+    if (!cleanCode) {
+      return { ok: false, error: 'Authenticated employee code is required.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    const payload = plans.map((plan) => {
+      const { year, month, day, dayOfWeek } = this.parseTourDateParts(plan.date);
+      return {
+        id: `tp_${cleanCode}_${plan.date}`,
+        employee_id: plan.employeeId || currentUser?.id || `usr-${cleanCode.toLowerCase()}`,
+        employee_code: cleanCode,
+        employee_name: plan.employeeName || currentUser?.name || cleanCode,
+        date: plan.date,
+        year,
+        month,
+        day_number: day,
+        day_of_week: dayOfWeek,
+        city: plan.city,
+        route_id: plan.routeId || null,
+        route_type: plan.routeType || 'HQ',
+        target_doctor_calls: 10,
+        target_chemist_calls: 4,
+        status: plan.status || 'SUBMITTED',
+        type: plan.type || 'TOUR',
+        notes: plan.notes || null,
+        updated_at: nowIso,
+      };
+    });
+
+    try {
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/tour_plans`, {
+        method: 'POST',
+        headers: { ...(await this.getHeaders()), Prefer: 'resolution=merge-duplicates' },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        let errMsg = `Server rejected Tour Plan (HTTP ${res.status})`;
+        try {
+          const errBody = await res.json();
+          if (errBody?.message) errMsg = errBody.message;
+        } catch {}
+        return { ok: false, error: errMsg };
+      }
+
+      // Only update local cache after confirmed server persistence
+      const tourPlansKey = `${STORAGE_KEYS.TOUR_PLANS_CACHE}_${cleanCode.toLowerCase()}`;
+      const current = await StorageService.getItem<Record<string, any>>(tourPlansKey, {});
+      plans.forEach((plan) => {
+        current[plan.date] = {
+          city: plan.city,
+          type: plan.type || 'TOUR',
+          routeId: plan.routeId,
+          routeType: plan.routeType || 'HQ',
+          notes: plan.notes,
+        };
+      });
+      await StorageService.setItem(tourPlansKey, current);
+
+      return { ok: true };
+    } catch (err: any) {
+      console.warn('[Supabase] saveTourPlanBatch error:', err);
+      return { ok: false, error: err?.message || 'Network error while saving Tour Plan.' };
+    }
+  }
+
   public static async saveTourDayPlan(plan: {
     employeeId: string;
     employeeCode: string;
@@ -2141,58 +2245,65 @@ export class SupabaseDbService {
     routeType?: string;
     notes?: string;
   }): Promise<boolean> {
-    const cleanCode = (plan.employeeCode || AuthService.getCurrentUser()?.employeeCode || '').trim().toUpperCase();
-    const tourPlansKey = `${STORAGE_KEYS.TOUR_PLANS_CACHE}_${cleanCode.toLowerCase()}`;
-    
-    // 1. Cache locally
-    const current = await StorageService.getItem<Record<string, any>>(tourPlansKey, {});
-    current[plan.date] = {
-      city: plan.city,
-      type: plan.type || 'TOUR',
-      routeId: plan.routeId,
-      routeType: plan.routeType || 'HQ',
-      notes: plan.notes,
-    };
-    await StorageService.setItem(tourPlansKey, current);
-
-    // 2. Persist to Supabase
-    if (this.isConnected()) {
-      try {
-        const d = new Date(plan.date);
-        const dayNum = d.getDate();
-        const monthNum = d.getMonth() + 1;
-        const yearNum = d.getFullYear();
-        const dayOfWeek = d.toLocaleDateString('en-US', { weekday: 'short' });
-
-        await fetch(`${SUPABASE_CONFIG.url}/rest/v1/tour_plans`, {
-          method: 'POST',
-          headers: { ...(await this.getHeaders()), Prefer: 'resolution=merge-duplicates' },
-          body: JSON.stringify({
-            id: `tp_${cleanCode}_${plan.date}`,
-            employee_id: plan.employeeId,
-            employee_code: cleanCode,
-            employee_name: plan.employeeName,
-            date: plan.date,
-            year: yearNum,
-            month: monthNum,
-            day_number: dayNum,
-            day_of_week: dayOfWeek,
-            city: plan.city,
-            route_id: plan.routeId || null,
-            route_type: plan.routeType || 'HQ',
-            target_doctor_calls: 10,
-            target_chemist_calls: 4,
-            status: (plan as any).status || 'PENDING',
-            type: plan.type || 'TOUR',
-            notes: plan.notes || null,
-            updated_at: new Date().toISOString(),
-          }),
-        });
-      } catch (err) {
-        console.warn('[Supabase] saveTourDayPlan error:', err);
-      }
+    if (!this.isConnected()) {
+      return false;
     }
-    return true;
+
+    const currentUser = AuthService.getCurrentUser();
+    const cleanCode = (plan.employeeCode || currentUser?.employeeCode || '').trim().toUpperCase();
+    if (!cleanCode) return false;
+
+    const tourPlansKey = `${STORAGE_KEYS.TOUR_PLANS_CACHE}_${cleanCode.toLowerCase()}`;
+
+    try {
+      const { year, month, day, dayOfWeek } = this.parseTourDateParts(plan.date);
+
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/tour_plans`, {
+        method: 'POST',
+        headers: { ...(await this.getHeaders()), Prefer: 'resolution=merge-duplicates' },
+        body: JSON.stringify({
+          id: `tp_${cleanCode}_${plan.date}`,
+          employee_id: plan.employeeId || currentUser?.id || `usr-${cleanCode.toLowerCase()}`,
+          employee_code: cleanCode,
+          employee_name: plan.employeeName,
+          date: plan.date,
+          year,
+          month,
+          day_number: day,
+          day_of_week: dayOfWeek,
+          city: plan.city,
+          route_id: plan.routeId || null,
+          route_type: plan.routeType || 'HQ',
+          target_doctor_calls: 10,
+          target_chemist_calls: 4,
+          status: (plan as any).status || 'SUBMITTED',
+          type: plan.type || 'TOUR',
+          notes: plan.notes || null,
+          updated_at: new Date().toISOString(),
+        }),
+      });
+
+      if (!res.ok) {
+        console.warn('[Supabase] saveTourDayPlan rejected:', res.status);
+        return false;
+      }
+
+      // Cache locally only after confirmed server persistence
+      const current = await StorageService.getItem<Record<string, any>>(tourPlansKey, {});
+      current[plan.date] = {
+        city: plan.city,
+        type: plan.type || 'TOUR',
+        routeId: plan.routeId,
+        routeType: plan.routeType || 'HQ',
+        notes: plan.notes,
+      };
+      await StorageService.setItem(tourPlansKey, current);
+
+      return true;
+    } catch (err) {
+      console.warn('[Supabase] saveTourDayPlan error:', err);
+      return false;
+    }
   }
 
   public static async fetchProducts(): Promise<any[]> {

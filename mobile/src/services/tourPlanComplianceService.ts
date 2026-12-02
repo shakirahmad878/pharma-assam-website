@@ -46,6 +46,18 @@ const MONTH_NAMES = [
 
 const COMPLIANCE_CACHE_PREFIX = '@REPPULSE_TOUR_PLAN_COMPLIANCE_V1_';
 
+const TOUR_PLAN_EXEMPT_ROLES = new Set([
+  'DIRECTOR',
+  'SUPER_ADMIN',
+  'HR_MANAGER',
+  'REGIONAL_MANAGER',
+]);
+
+export function isTourPlanExemptRole(role?: string | null): boolean {
+  if (!role) return false;
+  return TOUR_PLAN_EXEMPT_ROLES.has(role.trim().toUpperCase());
+}
+
 export function formatMonthYear(month: number, year: number): string {
   const name = MONTH_NAMES[Math.max(0, Math.min(11, month - 1))] || 'Month';
   return `${name} ${year}`;
@@ -135,9 +147,26 @@ export function evaluateTourPlanCompliance(params: {
   hasPlan: boolean;
   source: 'SERVER' | 'CACHE';
   employeeCode?: string;
+  role?: string | null;
 }): TourPlanComplianceResult {
   const { day, targetMonth, targetYear } = getRequiredTourPlanTarget(params.date);
   const targetLabel = formatMonthYear(targetMonth, targetYear);
+
+  if (isTourPlanExemptRole(params.role)) {
+    const copy = buildComplianceCopy({ state: 'COMPLIANT', targetMonth, targetYear });
+    return {
+      state: 'COMPLIANT',
+      isLocked: false,
+      hasPlan: true,
+      requiresAction: false,
+      targetMonth,
+      targetYear,
+      targetLabel,
+      source: params.source,
+      employeeCode: params.employeeCode,
+      ...copy,
+    };
+  }
 
   let state: TourPlanComplianceState;
   let isLocked = false;
@@ -250,6 +279,20 @@ export class TourPlanComplianceService {
     }
 
     const cacheKey = `${COMPLIANCE_CACHE_PREFIX}${empCode.toLowerCase()}`;
+
+    if (isTourPlanExemptRole(user?.role)) {
+      const exemptResult = evaluateTourPlanCompliance({
+        date: new Date(),
+        hasPlan: true,
+        source: 'CACHE',
+        employeeCode: empCode,
+        role: user?.role,
+      });
+      await StorageService.setItem(cacheKey, exemptResult);
+      this.notify(exemptResult);
+      return exemptResult;
+    }
+
     const tourPlansKey = `${STORAGE_KEYS.TOUR_PLANS_CACHE}_${empCode.toLowerCase()}`;
 
     const rpcRes = await SupabaseDbService.checkMyTourPlanCompliance();

@@ -16,6 +16,7 @@ import { RouteService } from '../../services/routeService';
 import { RoutePlan, MonthlyTourProgramme, MTPDayPlan, TourPlanRescheduleRequest } from '../../types';
 import { SupabaseDbService } from '../../services/supabase/supabaseDbService';
 import { AuthService } from '../../services/authService';
+import { TourPlanComplianceService } from '../../services/tourPlanComplianceService';
 
 interface RoutePlanScreenProps {
   onBack: () => void;
@@ -254,20 +255,36 @@ export const RoutePlanScreen: React.FC<RoutePlanScreenProps> = ({ onBack, onOpen
   const handleConfirmCity = async () => {
     setSelectCityVisible(false);
     if (selectedDayNumber) {
-      setDayPlans({
-        ...dayPlans,
-        [selectedDayNumber]: { city: selectedCity, type: 'TOUR', status: 'APPROVED' },
-      });
       const targetMonthNum = getMonthNumber(currentMonthName);
       const dateStr = `${currentYear}-${String(targetMonthNum).padStart(2, '0')}-${String(selectedDayNumber).padStart(2, '0')}`;
-      await SupabaseDbService.saveTourDayPlan({
-        employeeId: selectedEmployeeCode,
+      const targetEmpId =
+        selectedEmployeeCode === currentUser?.employeeCode && currentUser?.id
+          ? currentUser.id
+          : `usr-${(selectedEmployeeCode || '').trim().toLowerCase()}`;
+
+      const saved = await SupabaseDbService.saveTourDayPlan({
+        employeeId: targetEmpId,
         employeeCode: selectedEmployeeCode,
         employeeName: selectedEmployeeName,
         date: dateStr,
         city: selectedCity,
         type: 'TOUR',
       });
+
+      if (!saved) {
+        await TourPlanComplianceService.checkCompliance().catch(() => {});
+        Alert.alert(
+          'Tour Plan Save Failed',
+          'Could not save the Tour Plan to the server. Please check your connection and try again.'
+        );
+        return;
+      }
+
+      setDayPlans({
+        ...dayPlans,
+        [selectedDayNumber]: { city: selectedCity, type: 'TOUR', status: 'SUBMITTED' },
+      });
+      await TourPlanComplianceService.checkCompliance();
       Alert.alert(
         'Tour Plan Updated',
         `Visit to ${selectedCity} scheduled for ${selectedDayNumber} ${currentMonthName} ${currentYear}.`

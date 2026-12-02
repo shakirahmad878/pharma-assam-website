@@ -281,17 +281,44 @@ export const TourPlanScreen: React.FC<{ onBack: () => void; onNavigate?: (s: str
   };
 
   const handleSaveMonthTourPlan = async () => {
-    const empCode = currentUser?.employeeCode || '0002';
-    // Save daily template across month
+    const empCode = (currentUser?.employeeCode || '').trim().toUpperCase();
+    const empId = currentUser?.id || (empCode ? `usr-${empCode.toLowerCase()}` : '');
+    const empName = currentUser?.name || empCode;
+
+    if (!empCode || !empId) {
+      Alert.alert('Authentication Required', 'Please sign in again before submitting your Tour Plan.');
+      return;
+    }
+    if (!newCity || !newCity.trim()) {
+      Alert.alert('Base Beat Required', 'Please select or enter a Base Beat before saving your Tour Plan.');
+      return;
+    }
+
+    const batch = [];
     for (let d = 1; d <= daysInMonth; d++) {
       const dateKey = getDateKey(d);
       const isSun = new Date(year, month, d).getDay() === 0;
-      await SupabaseDbService.saveCustomTourDayPlan(empCode, dateKey, {
-        city: isSun ? 'Weekly Rest / Sunday' : newCity,
+      batch.push({
+        employeeId: empId,
+        employeeCode: empCode,
+        employeeName: empName,
+        date: dateKey,
+        city: isSun ? 'Weekly Rest / Sunday' : newCity.trim(),
         type: isSun ? 'HOLIDAY' : 'TOUR',
         notes: `Target Docs: ${newDoctorTarget}, Target Chemists: ${newChemistTarget}`,
       });
     }
+
+    const saveRes = await SupabaseDbService.saveTourPlanBatch(batch);
+    if (!saveRes.ok) {
+      await TourPlanComplianceService.checkCompliance().catch(() => {});
+      Alert.alert(
+        'Tour Plan Save Failed',
+        saveRes.error || 'Could not save your Tour Plan to the server. Please check your connection and try again.'
+      );
+      return;
+    }
+
     await loadTourData();
     await TourPlanComplianceService.checkCompliance();
     setCreateModalVisible(false);
