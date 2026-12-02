@@ -105,6 +105,13 @@ export class AdminAnnouncementService {
     };
   }
 
+  private static sanitizeError(status: number, fallback: string): Error {
+    if (status === 401 || status === 403) {
+      return new Error('Admin session expired or unauthorized. Please sign in again.');
+    }
+    return new Error(fallback);
+  }
+
   static async fetchAnnouncements(): Promise<AdminAnnouncement[]> {
     const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/notifications?order=created_at.desc`, {
       method: 'GET',
@@ -112,8 +119,7 @@ export class AdminAnnouncementService {
     });
     if (!res.ok) {
       if (res.status === 401) this.clearSession();
-      const err = await res.text();
-      throw new Error(`Failed to fetch announcements (HTTP ${res.status}): ${err}`);
+      throw this.sanitizeError(res.status, 'Unable to load announcements. Please try again.');
     }
     return await res.json();
   }
@@ -144,8 +150,10 @@ export class AdminAnnouncementService {
     });
     if (!res.ok) {
       if (res.status === 401) this.clearSession();
-      const err = await res.text();
-      throw new Error(`Failed to create announcement (HTTP ${res.status}): ${err}`);
+      throw this.sanitizeError(
+        res.status,
+        'Unable to publish announcement. Please check the target and try again.'
+      );
     }
     const rows = await res.json();
     return Array.isArray(rows) ? rows[0] : rows;
@@ -158,8 +166,8 @@ export class AdminAnnouncementService {
       body: JSON.stringify({ is_active: isActive }),
     });
     if (!res.ok) {
-      const err = await res.text();
-      throw new Error(`Failed to update announcement (HTTP ${res.status}): ${err}`);
+      if (res.status === 401) this.clearSession();
+      throw this.sanitizeError(res.status, 'Unable to update announcement status. Please try again.');
     }
   }
 
@@ -169,8 +177,8 @@ export class AdminAnnouncementService {
       headers: this.getAuthHeaders(),
     });
     if (!res.ok) {
-      const err = await res.text();
-      throw new Error(`Failed to delete announcement (HTTP ${res.status}): ${err}`);
+      if (res.status === 401) this.clearSession();
+      throw this.sanitizeError(res.status, 'Unable to delete announcement. Please try again.');
     }
   }
 }
