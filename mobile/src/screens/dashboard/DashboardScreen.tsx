@@ -17,6 +17,7 @@ import { AttendanceService } from '../../services/attendanceService';
 import { SupabaseDbService } from '../../services/supabase/supabaseDbService';
 import { DivisionService } from '../../services/divisionService';
 import { TourPlanComplianceService, TourPlanComplianceResult } from '../../services/tourPlanComplianceService';
+import { NotificationService } from '../../services/notificationService';
 import { FeatureSection, FeatureTileItem } from '../../components/dashboard/FeatureSection';
 import { UserProfile } from '../../types';
 
@@ -67,6 +68,9 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const [tourCompliance, setTourCompliance] = useState<TourPlanComplianceResult | null>(
     TourPlanComplianceService.getLatestStatus()
   );
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState<number>(
+    NotificationService.getCachedUnreadCount()
+  );
 
   const loadDashboardData = async () => {
     const usr = AuthService.getCurrentUser();
@@ -89,6 +93,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       setTourCompliance(compliance);
     } catch {}
 
+    try {
+      const unread = await NotificationService.fetchUnreadCount();
+      setUnreadNotificationsCount(unread);
+    } catch {}
+
     if (usr?.role === 'REGIONAL_MANAGER' || usr?.role === 'SUPER_ADMIN' || usr?.role === 'AREA_MANAGER') {
       try {
         const pending = await SupabaseDbService.getPendingLateLoginRequests();
@@ -100,10 +109,16 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   useEffect(() => {
     const unsubCompliance = TourPlanComplianceService.subscribe(setTourCompliance);
     const unsubSync = SyncService.subscribe(setSyncStats);
+    const unsubNotifs = NotificationService.subscribe((_items, unread) => {
+      setUnreadNotificationsCount(unread);
+    });
+    NotificationService.subscribeToRealtime();
     loadDashboardData();
     return () => {
       unsubCompliance();
       unsubSync();
+      unsubNotifs();
+      NotificationService.unsubscribeFromRealtime();
     };
   }, []);
 
@@ -316,7 +331,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       key: 'notifications',
       label: 'Notifications',
       iconName: 'notifications-outline',
-      showBadge: false,
+      badgeCount: unreadNotificationsCount > 0 ? unreadNotificationsCount : undefined,
       onPress: () => onNavigate('NOTIFICATIONS'),
     },
     {

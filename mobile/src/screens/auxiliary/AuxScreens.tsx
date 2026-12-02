@@ -12,6 +12,7 @@ import {
   Dimensions,
   ActivityIndicator,
   Platform,
+  RefreshControl,
 } from 'react-native';
 
 const RNKeyboardAvoidingView: React.ComponentType<any> =
@@ -45,6 +46,7 @@ import { VisitService } from '../../services/visitService';
 import { StorageService, STORAGE_KEYS } from '../../services/storageService';
 import { SyncService } from '../../services/sync/syncService';
 import { TourPlanComplianceService, TourPlanComplianceResult } from '../../services/tourPlanComplianceService';
+import { NotificationService, NotificationItem } from '../../services/notificationService';
 import { TourPlanRescheduleRequest } from '../../types';
 
 const { width } = Dimensions.get('window');
@@ -2952,17 +2954,63 @@ export const NotificationsScreen: React.FC<{ onBack: () => void; onNavigate?: (s
   const [compliance, setCompliance] = useState<TourPlanComplianceResult | null>(
     TourPlanComplianceService.getLatestStatus()
   );
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState<number>(0);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+
+  const loadAll = async () => {
+    await Promise.all([
+      TourPlanComplianceService.checkCompliance().catch(() => null),
+      NotificationService.refreshNotifications().catch(() => []),
+    ]);
+  };
 
   useEffect(() => {
-    const unsub = TourPlanComplianceService.subscribe(setCompliance);
-    TourPlanComplianceService.checkCompliance().catch(() => {});
-    return unsub;
+    const unsubCompliance = TourPlanComplianceService.subscribe(setCompliance);
+    const unsubNotifs = NotificationService.subscribe((items, unread) => {
+      setNotifications(items);
+      setUnreadCount(unread);
+    });
+    NotificationService.subscribeToRealtime();
+    loadAll();
+    return () => {
+      unsubCompliance();
+      unsubNotifs();
+      NotificationService.unsubscribeFromRealtime();
+    };
   }, []);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    await loadAll();
+    setRefreshing(false);
+  };
+
+  const formatNotifDate = (iso: string) => {
+    try {
+      return new Date(iso).toLocaleString([], {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      });
+    } catch {
+      return '';
+    }
+  };
 
   return (
     <SafeAreaView style={styles.container}>
-      <Header title="Notifications" subtitle="HQ Broadcasts & Circulars" showBack onBack={onBack} />
-      <ScrollView contentContainerStyle={styles.scrollContent}>
+      <Header
+        title="Notifications"
+        subtitle={unreadCount > 0 ? `${unreadCount} unread announcement${unreadCount === 1 ? '' : 's'}` : 'HQ Announcements & Circulars'}
+        showBack
+        onBack={onBack}
+      />
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor="#0F766E" />}
+      >
         {compliance && compliance.state !== 'COMPLIANT' ? (
           <Card>
             <View style={styles.notifRow}>
@@ -2993,15 +3041,85 @@ export const NotificationsScreen: React.FC<{ onBack: () => void; onNavigate?: (s
             ) : null}
           </Card>
         ) : null}
-        <Card>
-          <View style={styles.notifRow}>
-            <Ionicons name="megaphone-outline" size={20} color="#2563EB" />
-            <Text style={styles.notifTitle}>New Incentive Scheme Active for Barak Valley</Text>
-          </View>
-          <Text style={styles.notifSub}>
-            Special Q3 rewards on CardioPulse & CefoPulse-CV prescriptions in Silchar, Hailakandi & Karimganj.
-          </Text>
-        </Card>
+
+        {notifications.length === 0 ? (
+          <Card>
+            <View style={{ alignItems: 'center', paddingVertical: 20 }}>
+              <Ionicons name="notifications-off-outline" size={32} color="#94A3B8" />
+              <Text style={[styles.notifTitle, { marginLeft: 0, marginTop: 8 }]}>
+                No Announcements Yet
+              </Text>
+              <Text style={[styles.notifSub, { textAlign: 'center', marginTop: 4 }]}>
+                Announcements from Admin/HQ will appear here automatically.
+              </Text>
+            </View>
+          </Card>
+        ) : (
+          notifications.map((item) => {
+            const isUrgent = item.priority === 'URGENT';
+            const isImportant = item.priority === 'IMPORTANT';
+            const priorityBg = isUrgent ? '#FEE2E2' : isImportant ? '#FEF3C7' : '#E6F6F4';
+            const priorityFg = isUrgent ? '#B91C1C' : isImportant ? '#B45309' : '#0F766E';
+            return (
+              <TouchableOpacity
+                key={item.id}
+                activeOpacity={0.85}
+                onPress={() => {
+                  if (!item.isRead) {
+                    NotificationService.markNotificationRead(item.id);
+                  }
+                }}
+              >
+                <Card
+                  style={!item.isRead ? { borderLeftWidth: 4, borderLeftColor: '#0F766E' } : undefined}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <View style={[styles.notifRow, { flex: 1, marginBottom: 0 }]}>
+                      <Ionicons
+                        name={item.isRead ? 'notifications-outline' : 'notifications'}
+                        size={19}
+                        color={item.isRead ? '#64748B' : '#0F766E'}
+                      />
+                      <Text
+                        style={[
+                          styles.notifTitle,
+                          { fontWeight: item.isRead ? '600' : '800', color: '#0F172A' },
+                        ]}
+                      >
+                        {item.title}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <View style={{ backgroundColor: priorityBg, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
+                        <Text style={{ fontSize: 10, fontWeight: '700', color: priorityFg }}>
+                          {item.priority}
+                        </Text>
+                      </View>
+                      {!item.isRead ? (
+                        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#EF4444' }} />
+                      ) : null}
+                    </View>
+                  </View>
+                  <Text style={[styles.notifSub, { marginTop: 6, color: '#334155' }]}>
+                    {item.message}
+                  </Text>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
+                    <Text style={{ fontSize: 11, color: '#64748B' }}>
+                      {formatNotifDate(item.scheduledAt || item.createdAt)}
+                    </Text>
+                    <Text style={{ fontSize: 11, fontWeight: '600', color: item.isRead ? '#64748B' : '#0F766E' }}>
+                      {item.isRead
+                        ? item.readSyncStatus === 'PENDING'
+                          ? 'Read (Pending Sync)'
+                          : 'Read'
+                        : 'Tap to mark as read'}
+                    </Text>
+                  </View>
+                </Card>
+              </TouchableOpacity>
+            );
+          })
+        )}
       </ScrollView>
     </SafeAreaView>
   );

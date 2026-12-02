@@ -8,6 +8,7 @@ export interface FeatureTileItem {
   iconName?: keyof typeof Ionicons.glyphMap;
   customIcon?: React.ReactNode;
   showBadge?: boolean;
+  badgeCount?: number;
   onPress: () => void;
 }
 
@@ -15,29 +16,40 @@ interface FeatureTileProps {
   item: FeatureTileItem;
 }
 
-export const FeatureTile: React.FC<FeatureTileProps> = ({ item }) => (
-  <TouchableOpacity
-    style={styles.tile}
-    onPress={item.onPress}
-    activeOpacity={0.75}
-  >
-    <View style={styles.iconTile}>
-      {item.customIcon ? (
-        item.customIcon
-      ) : (
-        <Ionicons
-          name={item.iconName || 'ellipse-outline'}
-          size={22}
-          color="#0F766E"
-        />
-      )}
-      {item.showBadge ? <View style={styles.badgeDot} /> : null}
-    </View>
-    <Text style={styles.tileLabel} numberOfLines={2}>
-      {item.label}
-    </Text>
-  </TouchableOpacity>
-);
+export const FeatureTile: React.FC<FeatureTileProps> = ({ item }) => {
+  const hasCountBadge = typeof item.badgeCount === 'number' && item.badgeCount > 0;
+  return (
+    <TouchableOpacity
+      style={styles.tile}
+      onPress={item.onPress}
+      activeOpacity={0.75}
+    >
+      <View style={styles.iconTile}>
+        {item.customIcon ? (
+          item.customIcon
+        ) : (
+          <Ionicons
+            name={item.iconName || 'ellipse-outline'}
+            size={22}
+            color="#0F766E"
+          />
+        )}
+        {hasCountBadge ? (
+          <View style={styles.badgeCountPill}>
+            <Text style={styles.badgeCountText}>
+              {item.badgeCount! > 99 ? '99+' : item.badgeCount}
+            </Text>
+          </View>
+        ) : item.showBadge ? (
+          <View style={styles.badgeDot} />
+        ) : null}
+      </View>
+      <Text style={styles.tileLabel} numberOfLines={2}>
+        {item.label}
+      </Text>
+    </TouchableOpacity>
+  );
+};
 
 interface FeatureSectionProps {
   title: string;
@@ -103,6 +115,26 @@ const styles = StyleSheet.create({
     backgroundColor: '#EF4444',
     borderWidth: 2,
     borderColor: '#FFFFFF',
+  },
+  badgeCountPill: {
+    position: 'absolute',
+    top: -5,
+    right: -6,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    backgroundColor: '#EF4444',
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeCountText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '700',
+    lineHeight: 12,
   },
   tileLabel: {
     marginTop: 6,

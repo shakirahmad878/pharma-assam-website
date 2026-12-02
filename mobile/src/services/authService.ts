@@ -851,6 +851,10 @@ export class AuthService {
 
   public static async logout(): Promise<void> {
     this.currentUser = null;
+    try {
+      const { NotificationService } = require('./notificationService');
+      NotificationService.resetSession();
+    } catch {}
     await this.clearSupabaseSession();
     await StorageService.removeItem(STORAGE_KEYS.AUTH_SESSION);
   }
