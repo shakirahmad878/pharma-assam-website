@@ -672,11 +672,14 @@ export class SupabaseService {
         method: 'GET',
         headers: this.getHeaders(),
       });
-      if (!res.ok) return [];
+      if (!res.ok) {
+        if (res.status === 401) AdminAnnouncementService.clearSession();
+        throw new Error(`Unable to load live attendance (HTTP ${res.status}).`);
+      }
       return await res.json();
     } catch (err) {
       console.warn('[SupabaseService] fetchLiveAttendance error:', err);
-      return [];
+      throw err instanceof Error ? err : new Error('Unable to load live attendance.');
     }
   }
 
@@ -725,7 +728,8 @@ export class SupabaseService {
       });
 
       if (!res.ok) {
-        throw new Error(`Supabase error: ${res.status}`);
+        if (res.status === 401) AdminAnnouncementService.clearSession();
+        throw new Error(`Unable to load attendance records (HTTP ${res.status}).`);
       }
 
       const contentRange = res.headers.get('content-range');
@@ -743,7 +747,7 @@ export class SupabaseService {
       return { records: raw, totalCount };
     } catch (err) {
       console.warn('[SupabaseService] fetchAttendancePaginated error:', err);
-      return { records: [], totalCount: 0 };
+      throw err instanceof Error ? err : new Error('Unable to load attendance records from Supabase.');
     }
   }
 
@@ -802,15 +806,18 @@ export class SupabaseService {
   public static async fetchVisits(): Promise<any[]> {
     if (!this.isConnected()) return [];
     try {
-      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/visits?order=timestamp.desc&limit=50`, {
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/visits?order=timestamp.desc&limit=100`, {
         method: 'GET',
         headers: this.getHeaders(),
       });
-      if (!res.ok) return [];
+      if (!res.ok) {
+        if (res.status === 401) AdminAnnouncementService.clearSession();
+        throw new Error(`Unable to load verified visits (HTTP ${res.status}).`);
+      }
       return await res.json();
     } catch (err) {
       console.warn('[SupabaseService] fetchVisits error:', err);
-      return [];
+      throw err instanceof Error ? err : new Error('Unable to load verified visits.');
     }
   }
 
@@ -1262,36 +1269,67 @@ export class SupabaseService {
   // 8. LIVE LOCATION TELEMETRY
   // ==========================================
 
-  public static async fetchLocationTelemetry(limit: number = 100): Promise<LocationTelemetryPoint[]> {
-    if (!this.isConnected()) return [];
+  public static async fetchLocationTelemetryWithCount(
+    limit: number = 100,
+    employeeId?: string
+  ): Promise<{ logs: LocationTelemetryPoint[]; totalCount: number }> {
+    if (!this.isConnected()) return { logs: [], totalCount: 0 };
     try {
-      const res = await fetch(
-        `${SUPABASE_CONFIG.url}/rest/v1/location_telemetry?order=recorded_at.desc&limit=${limit}`,
-        { method: 'GET', headers: this.getHeaders() }
-      );
-      if (!res.ok) return [];
+      let url = `${SUPABASE_CONFIG.url}/rest/v1/location_telemetry?order=recorded_at.desc&limit=${limit}`;
+      if (employeeId && employeeId !== 'ALL') {
+        url += `&employee_id=eq.${encodeURIComponent(employeeId)}`;
+      }
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: {
+          ...this.getHeaders(),
+          Prefer: 'count=exact',
+        },
+      });
+      if (!res.ok) {
+        if (res.status === 401) AdminAnnouncementService.clearSession();
+        throw new Error(`Unable to load live telemetry (HTTP ${res.status}).`);
+      }
       const raw = await res.json();
-      if (!Array.isArray(raw)) return [];
-      return raw.map((r: any) => ({
-        id: r.id,
-        userId: r.employee_id || r.user_id || '',
-        userName: r.employee_id || 'Field Rep',
-        userRole: 'MEDICAL_REP' as UserRole,
-        territoryName: r.source || 'Live GPS Telemetry',
-        latitude: Number(r.latitude),
-        longitude: Number(r.longitude),
-        accuracyMeters: Number(r.accuracy_meters || 0),
-        speedKmh: Math.round(Number(r.speed_mps || 0) * 3.6),
-        batteryPercentage: Number(r.battery_percentage ?? 0),
-        isMockLocation: false,
-        isCharging: false,
-        capturedAt: r.recorded_at || r.received_at || new Date().toISOString(),
-        activityStatus: Number(r.speed_mps || 0) > 0.5 ? 'IN_TRANSIT' : 'IDLE',
-      }));
+      const logs: LocationTelemetryPoint[] = Array.isArray(raw)
+        ? raw.map((r: any) => ({
+            id: r.id,
+            userId: r.employee_id || r.user_id || '',
+            userName: r.employee_id || 'Field Rep',
+            userRole: 'MEDICAL_REP' as UserRole,
+            territoryName: r.source || 'Live GPS Telemetry',
+            latitude: Number(r.latitude),
+            longitude: Number(r.longitude),
+            accuracyMeters: Number(r.accuracy_meters || 0),
+            speedKmh: Math.round(Number(r.speed_mps || 0) * 3.6),
+            batteryPercentage: Number(r.battery_percentage ?? 0),
+            isMockLocation: false,
+            isCharging: false,
+            capturedAt: r.recorded_at || r.received_at || new Date().toISOString(),
+            activityStatus: Number(r.speed_mps || 0) > 0.5 ? 'IN_TRANSIT' : 'IDLE',
+          }))
+        : [];
+
+      const contentRange = res.headers.get('content-range');
+      let totalCount = logs.length;
+      if (contentRange) {
+        const parts = contentRange.split('/');
+        if (parts.length > 1 && parts[1] !== '*') {
+          const parsed = parseInt(parts[1], 10);
+          if (Number.isFinite(parsed)) totalCount = parsed;
+        }
+      }
+
+      return { logs, totalCount };
     } catch (err) {
       console.warn('[SupabaseService] fetchLocationTelemetry error:', err);
-      return [];
+      throw err instanceof Error ? err : new Error('Unable to load live telemetry.');
     }
+  }
+
+  public static async fetchLocationTelemetry(limit: number = 100, employeeId?: string): Promise<LocationTelemetryPoint[]> {
+    const { logs } = await this.fetchLocationTelemetryWithCount(limit, employeeId);
+    return logs;
   }
 
   public static subscribeLocationTelemetry(onUpdate: (logs: LocationTelemetryPoint[]) => void): () => void {
@@ -1395,7 +1433,10 @@ export class SupabaseService {
         method: 'GET',
         headers: this.getHeaders(),
       });
-      if (!res.ok) return [];
+      if (!res.ok) {
+        if (res.status === 401) AdminAnnouncementService.clearSession();
+        throw new Error(`Unable to load expenses (HTTP ${res.status}).`);
+      }
       const raw = await res.json();
       if (!Array.isArray(raw)) return [];
       return raw.map((e: any) => {
@@ -1434,7 +1475,7 @@ export class SupabaseService {
       });
     } catch (err) {
       console.warn('[SupabaseService] fetchExpenses error:', err);
-      return [];
+      throw err instanceof Error ? err : new Error('Unable to load expenses.');
     }
   }
 
@@ -1498,7 +1539,10 @@ export class SupabaseService {
         method: 'GET',
         headers: this.getHeaders(),
       });
-      if (!res.ok) return [];
+      if (!res.ok) {
+        if (res.status === 401) AdminAnnouncementService.clearSession();
+        throw new Error(`Unable to load orders (HTTP ${res.status}).`);
+      }
       const raw = await res.json();
       if (!Array.isArray(raw)) return [];
       return raw.map((o: any) => ({
@@ -1520,7 +1564,7 @@ export class SupabaseService {
       }));
     } catch (err) {
       console.warn('[SupabaseService] fetchOrders error:', err);
-      return [];
+      throw err instanceof Error ? err : new Error('Unable to load orders.');
     }
   }
 

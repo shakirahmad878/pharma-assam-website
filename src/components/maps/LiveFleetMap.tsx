@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { UserRole, LocationTelemetryPoint, Doctor, DCRRecord, User } from '../../types';
 import { TelemetryService } from '../../services/telemetryService';
 import { SupabaseService } from '../../services/supabaseService';
+import { AdminAnnouncementService } from '../../services/adminAnnouncementService';
 import { AuthService } from '../../services/authService';
 import { Badge } from '../common/Badge';
 import {
@@ -10,13 +11,13 @@ import {
   ShieldCheck,
   Navigation,
   Lock,
-  Stethoscope,
   Play,
   Pause,
   RotateCcw,
   Building2,
-  Layers,
   MapPin,
+  RefreshCw,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface LiveFleetMapProps {
@@ -27,20 +28,62 @@ interface LiveFleetMapProps {
   users?: User[];
 }
 
+function isValidCoordinate(lat: unknown, lng: unknown): lat is number {
+  if (typeof lat !== 'number' || typeof lng !== 'number') return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return false;
+  if (lat === 0 && lng === 0) return false;
+  return true;
+}
+
+function formatIST(iso: string | null | undefined): string {
+  if (!iso) return 'No ping recorded';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Invalid timestamp';
+  return (
+    new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    }).format(d) + ' IST'
+  );
+}
+
+function formatAgeLabel(ageMinutes: number | null): string {
+  if (ageMinutes === null) return '';
+  if (ageMinutes < 1) return 'just now';
+  if (ageMinutes < 60) return `${ageMinutes} min ago`;
+  const hrs = Math.floor(ageMinutes / 60);
+  if (hrs < 24) return `${hrs} hr${hrs > 1 ? 's' : ''} ago`;
+  const days = Math.floor(hrs / 24);
+  return `${days} day${days > 1 ? 's' : ''} ago`;
+}
+
 export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
   userRole,
-  telemetryLogs,
-  doctors = [],
-  dcrLogs = [],
+  telemetryLogs: _propLogs,
   users = [],
 }) => {
+  const [hasSession, setHasSession] = useState<boolean>(Boolean(AdminAnnouncementService.getAccessToken()));
+  const [authCode, setAuthCode] = useState<string>('NLCL-0002');
+  const [authPin, setAuthPin] = useState<string>('');
+  const [authLoading, setAuthLoading] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<1 | 2 | 4>(1);
   const [currentIndex, setCurrentIndex] = useState<number>(0);
-  const [showGeofenceCircles, setShowGeofenceCircles] = useState(true);
+
+  const [liveTelemetry, setLiveTelemetry] = useState<LocationTelemetryPoint[]>([]);
+  const [totalTelemetryCount, setTotalTelemetryCount] = useState<number>(0);
   const [liveAttendance, setLiveAttendance] = useState<any[]>([]);
   const [liveVisits, setLiveVisits] = useState<any[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [queryError, setQueryError] = useState<string | null>(null);
   const [selectedRepId, setSelectedRepId] = useState<string>('ALL');
 
   const canAccess =
@@ -53,46 +96,54 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
     userRole === 'HR_MANAGER';
   const checkResult = canAccess ? { success: true } : TelemetryService.getTelemetryLogs(userRole);
 
-  useEffect(() => {
-    let mounted = true;
+  const loadFleetData = useCallback(async () => {
+    if (!AdminAnnouncementService.getAccessToken()) {
+      setHasSession(false);
+      return;
+    }
     setLoading(true);
-    Promise.all([SupabaseService.fetchLiveAttendance(), SupabaseService.fetchVisits()])
-      .then(([att, visits]) => {
-        if (!mounted) return;
-        if (Array.isArray(att)) setLiveAttendance(att);
-        if (Array.isArray(visits)) setLiveVisits(visits);
-      })
-      .finally(() => {
-        if (mounted) setLoading(false);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
-  // Filter telemetry logs by selected rep (if not ALL)
-  const filteredLogs = useMemo(() => {
-    if (selectedRepId === 'ALL') return telemetryLogs;
-    const targetUser = users.find((u) => u.id === selectedRepId);
-    return telemetryLogs.filter(
-      (t) =>
-        t.userId === selectedRepId ||
-        (targetUser?.employeeCode && t.userId === targetUser.employeeCode) ||
-        (targetUser?.name && t.userName === targetUser.name)
-    );
-  }, [telemetryLogs, selectedRepId, users]);
+    setQueryError(null);
+    try {
+      const [telResult, att, visits] = await Promise.all([
+        SupabaseService.fetchLocationTelemetryWithCount(100, selectedRepId),
+        SupabaseService.fetchLiveAttendance(),
+        SupabaseService.fetchVisits(),
+      ]);
+      setLiveTelemetry(telResult.logs);
+      setTotalTelemetryCount(telResult.totalCount);
+      setLiveAttendance(att);
+      setLiveVisits(visits);
+    } catch (err: any) {
+      console.error('[LiveFleetMap] Failed to load live telemetry:', err);
+      setQueryError('Unable to load live telemetry. Authentication or database access failed.');
+      if (!AdminAnnouncementService.getAccessToken()) {
+        setHasSession(false);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedRepId]);
 
   useEffect(() => {
-    setCurrentIndex(Math.max(0, filteredLogs.length - 1));
+    if (!hasSession || !checkResult.success) return;
+    loadFleetData();
+    const interval = setInterval(() => {
+      loadFleetData();
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [hasSession, checkResult.success, loadFleetData]);
+
+  useEffect(() => {
+    setCurrentIndex(0);
     setIsPlaying(false);
-  }, [filteredLogs.length, selectedRepId]);
+  }, [liveTelemetry.length, selectedRepId]);
 
   useEffect(() => {
     let timer: any;
-    if (isPlaying && filteredLogs.length > 0) {
+    if (isPlaying && liveTelemetry.length > 0) {
       timer = setInterval(() => {
         setCurrentIndex((prev) => {
-          if (prev >= filteredLogs.length - 1) {
+          if (prev >= liveTelemetry.length - 1) {
             setIsPlaying(false);
             return prev;
           }
@@ -101,22 +152,70 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
       }, 1800 / playbackSpeed);
     }
     return () => clearInterval(timer);
-  }, [isPlaying, playbackSpeed, filteredLogs.length]);
+  }, [isPlaying, playbackSpeed, liveTelemetry.length]);
 
+  const handleAuthenticate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthLoading(true);
+    const res = await AdminAnnouncementService.authenticateWithPin(authCode, authPin);
+    setAuthLoading(false);
+    if (res.ok) {
+      setAuthPin('');
+      setHasSession(true);
+    } else {
+      setAuthError(res.error || 'Authentication failed. Please check your Employee Code and PIN.');
+    }
+  };
+
+  const selectedUserObj = useMemo(
+    () => users.find((u) => u.id === selectedRepId) || null,
+    [users, selectedRepId]
+  );
+
+  // Latest telemetry point for current selection (index 0 = newest, ordered recorded_at DESC)
+  const currentLog = liveTelemetry[currentIndex] || null;
+
+  // Authoritative employee resolution: selected user OR owner of currentLog
+  const resolvedUser = useMemo(() => {
+    if (selectedUserObj) return selectedUserObj;
+    if (currentLog?.userId) {
+      return (
+        users.find(
+          (u) => u.id === currentLog.userId || u.employeeCode === currentLog.userId
+        ) || null
+      );
+    }
+    return null;
+  }, [selectedUserObj, currentLog, users]);
+
+  // Attendance strictly for the resolved employee (never mix Employee A with Employee B)
   const matchedAttendance = useMemo(() => {
-    if (selectedRepId === 'ALL') return liveAttendance[0] || null;
-    const targetUser = users.find((u) => u.id === selectedRepId);
+    const empId = resolvedUser?.id || currentLog?.userId;
+    const empCode = resolvedUser?.employeeCode;
+    if (!empId && !empCode) return null;
     return (
       liveAttendance.find(
         (a) =>
-          a.employee_id === selectedRepId ||
-          (targetUser?.employeeCode && a.employee_id === targetUser.employeeCode) ||
-          (targetUser?.name && a.employee_name === targetUser.name)
+          (empId && a.employee_id === empId) ||
+          (empCode && a.employee_id === empCode)
       ) || null
     );
-  }, [liveAttendance, selectedRepId, users]);
+  }, [liveAttendance, resolvedUser, currentLog]);
 
-  // STRICT ACCESS CONTROL GUARD: Block non-admins from viewing employee locations
+  // Scoped doctor visits strictly for the resolved employee
+  const employeeVisits = useMemo(() => {
+    const empId = resolvedUser?.id || currentLog?.userId;
+    const empCode = resolvedUser?.employeeCode;
+    if (!empId && !empCode) return [];
+    return liveVisits.filter(
+      (v) =>
+        (empId && (v.employee_id === empId || v.user_id === empId)) ||
+        (empCode && (v.employee_code === empCode || v.employee_id === empCode))
+    );
+  }, [liveVisits, resolvedUser, currentLog]);
+
+  // STRICT ACCESS CONTROL GUARD
   if (!checkResult.success) {
     return (
       <div className="bg-white rounded-2xl border border-rose-200 p-8 text-center max-w-2xl mx-auto shadow-sm my-8">
@@ -135,43 +234,114 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
     );
   }
 
-  const currentLog = filteredLogs[currentIndex] || filteredLogs[0] || null;
+  // AUTHENTICATED SUPABASE SESSION GATE
+  if (!hasSession) {
+    return (
+      <div className="neu-card p-6 border border-[#DCE4EB] bg-white max-w-md shadow-xs">
+        <div className="flex items-center gap-2.5 mb-3">
+          <Lock className="w-5 h-5 text-[#137F83]" />
+          <h3 className="text-base font-bold text-[#10243A]">Authenticate Supabase Session</h3>
+        </div>
+        <p className="text-xs text-[#64748B] mb-4">
+          Employee GPS telemetry is protected by Supabase Row-Level Security. Sign in with your Employee Code and 4-digit PIN to view live field locations.
+        </p>
+        <form onSubmit={handleAuthenticate} className="space-y-3">
+          <div>
+            <label className="block text-xs font-semibold text-[#475569] mb-1">Employee Code</label>
+            <input
+              type="text"
+              value={authCode}
+              onChange={(e) => setAuthCode(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg bg-white text-[#10243A]"
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#475569] mb-1">4-Digit PIN</label>
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength={4}
+              value={authPin}
+              onChange={(e) => setAuthPin(e.target.value)}
+              placeholder="••••"
+              className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg bg-white text-[#10243A]"
+              required
+            />
+          </div>
+          {authError && <p className="text-xs text-rose-600 font-semibold">{authError}</p>}
+          <button
+            type="submit"
+            disabled={authLoading}
+            className="px-4 py-2 bg-[#10243A] hover:bg-[#182F49] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
+          >
+            {authLoading ? 'Authenticating...' : 'Connect Live Fleet Map'}
+          </button>
+        </form>
+      </div>
+    );
+  }
 
-  const selectedUserObj = users.find((u) => u.id === selectedRepId) || null;
-  const resolvedUser =
-    selectedUserObj ||
-    users.find(
-      (u) =>
-        (currentLog && (u.id === currentLog.userId || u.employeeCode === currentLog.userId)) ||
-        (matchedAttendance && (u.id === matchedAttendance.employee_id || u.employeeCode === matchedAttendance.employee_id))
-    ) ||
-    null;
+  // Determine telemetry vs attendance fallback validity
+  const hasValidTelemetryCoords =
+    currentLog !== null && isValidCoordinate(currentLog.latitude, currentLog.longitude);
+  const hasValidAttendanceCoords =
+    !hasValidTelemetryCoords &&
+    matchedAttendance !== null &&
+    isValidCoordinate(matchedAttendance.latitude, matchedAttendance.longitude);
 
-  const displayLat = currentLog?.latitude ?? matchedAttendance?.latitude ?? null;
-  const displayLng = currentLog?.longitude ?? matchedAttendance?.longitude ?? null;
-  const hasCoordinates = typeof displayLat === 'number' && typeof displayLng === 'number' && !Number.isNaN(displayLat) && !Number.isNaN(displayLng);
+  const displayLat = hasValidTelemetryCoords
+    ? currentLog!.latitude
+    : hasValidAttendanceCoords
+    ? Number(matchedAttendance.latitude)
+    : null;
+  const displayLng = hasValidTelemetryCoords
+    ? currentLog!.longitude
+    : hasValidAttendanceCoords
+    ? Number(matchedAttendance.longitude)
+    : null;
 
-  const rawTimestamp = currentLog?.capturedAt || matchedAttendance?.created_at || null;
-  const ageMinutes = rawTimestamp ? Math.round((Date.now() - new Date(rawTimestamp).getTime()) / 60000) : null;
-  const locationFreshness = !hasCoordinates
-    ? 'UNAVAILABLE'
-    : ageMinutes !== null && ageMinutes <= 30
-    ? 'LIVE'
-    : 'LAST_KNOWN';
+  const rawTimestamp = hasValidTelemetryCoords
+    ? currentLog!.capturedAt
+    : hasValidAttendanceCoords
+    ? matchedAttendance.punch_in_timestamp || matchedAttendance.created_at
+    : null;
 
-  const timeStr = rawTimestamp
-    ? new Date(rawTimestamp).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-    : 'No ping recorded';
-  const batteryVal = currentLog?.batteryPercentage ?? matchedAttendance?.battery_percentage ?? null;
+  const parsedMs = rawTimestamp ? new Date(rawTimestamp).getTime() : NaN;
+  const ageMinutes = Number.isFinite(parsedMs)
+    ? Math.max(0, Math.round((Date.now() - parsedMs) / 60000))
+    : null;
+
+  // Deterministic status model
+  type FleetStatus = 'ERROR' | 'ACTIVE' | 'STALE' | 'ATTENDANCE_FALLBACK' | 'OFFLINE';
+  const fleetStatus: FleetStatus = queryError
+    ? 'ERROR'
+    : hasValidTelemetryCoords
+    ? ageMinutes !== null && ageMinutes <= 25
+      ? 'ACTIVE'
+      : 'STALE'
+    : hasValidAttendanceCoords
+    ? 'ATTENDANCE_FALLBACK'
+    : 'OFFLINE';
+
+  const timeStr = formatIST(rawTimestamp);
+  const ageStr = formatAgeLabel(ageMinutes);
+
+  const batteryVal = hasValidTelemetryCoords
+    ? currentLog!.batteryPercentage
+    : hasValidAttendanceCoords
+    ? matchedAttendance.battery_percentage ?? null
+    : null;
 
   const displayRepName =
     resolvedUser?.name ||
-    matchedAttendance?.employee_name ||
-    currentLog?.userName ||
-    (selectedRepId === 'ALL' ? 'No active telemetry' : 'Selected Personnel');
-  const displayTerritory = resolvedUser?.territoryName || currentLog?.territoryName || 'No territory assigned';
-
-  const recentStopovers = liveVisits.length > 0 ? liveVisits.slice(0, 8) : dcrLogs.slice(0, 8);
+    (selectedRepId === 'ALL'
+      ? liveTelemetry.length === 0
+        ? 'No active telemetry'
+        : currentLog?.userId || 'Field Representative'
+      : 'Selected Representative');
+  const displayRepCode = resolvedUser?.employeeCode || currentLog?.userId || '';
+  const displayTerritory = resolvedUser?.territoryName || 'Territory not assigned';
 
   return (
     <div className="space-y-6">
@@ -179,21 +349,36 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 flex-wrap">
-            <h2 className="text-xl font-bold text-slate-900">Live GPS Field Fleet & Geofence Intelligence</h2>
-            <Badge variant={locationFreshness === 'LIVE' ? 'success' : locationFreshness === 'LAST_KNOWN' ? 'warning' : 'neutral'} size="md">
-              {locationFreshness === 'LIVE'
-                ? 'Live Telemetry (<30m)'
-                : locationFreshness === 'LAST_KNOWN'
-                ? 'Last Known Location'
+            <h2 className="text-xl font-bold text-slate-900">Live GPS Field Fleet & Telemetry</h2>
+            <Badge
+              variant={
+                fleetStatus === 'ACTIVE'
+                  ? 'success'
+                  : fleetStatus === 'STALE' || fleetStatus === 'ATTENDANCE_FALLBACK'
+                  ? 'warning'
+                  : fleetStatus === 'ERROR'
+                  ? 'danger'
+                  : 'neutral'
+              }
+              size="md"
+            >
+              {fleetStatus === 'ACTIVE'
+                ? 'Active'
+                : fleetStatus === 'STALE'
+                ? 'Stale'
+                : fleetStatus === 'ATTENDANCE_FALLBACK'
+                ? 'Attendance Location'
+                : fleetStatus === 'ERROR'
+                ? 'Telemetry Unavailable'
                 : 'Offline / Unavailable'}
             </Badge>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Live Supabase location telemetry (`location_telemetry` & `attendance`), route playback, and doctor visit verification.
+            Authenticated Supabase GPS telemetry (`location_telemetry`) and employee-scoped visit verification.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <select
             value={selectedRepId}
             onChange={(e) => setSelectedRepId(e.target.value)}
@@ -208,56 +393,67 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
           </select>
 
           <button
-            onClick={() => setShowGeofenceCircles(!showGeofenceCircles)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
-              showGeofenceCircles
-                ? 'bg-teal-50 text-teal-700 border-teal-200'
-                : 'bg-slate-100 text-slate-600 border-slate-200'
-            }`}
+            type="button"
+            onClick={loadFleetData}
+            disabled={loading}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
           >
-            <Layers className="w-3.5 h-3.5" />
-            <span>{showGeofenceCircles ? 'Geofences Visible' : 'Geofences Hidden'}</span>
+            <RefreshCw className={`w-3.5 h-3.5 text-teal-600 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
           </button>
 
           <div className="flex items-center gap-1.5 text-xs text-slate-600 bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-200">
             <ShieldCheck className="w-4 h-4 text-emerald-600" />
-            <span>Anti-Spoofing: <strong>Supabase Verified</strong></span>
+            <span>RLS: <strong>Authenticated</strong></span>
           </div>
         </div>
       </div>
 
+      {/* Explicit Query Error Banner */}
+      {queryError && (
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2.5 font-semibold">
+          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+          <span>{queryError}</span>
+        </div>
+      )}
+
       {/* Main Map & Route Studio */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Visual Map Canvas & Playback Canvas */}
+        {/* Visual Telemetry Canvas & Playback */}
         <div className="lg:col-span-2 space-y-4">
-          <div className="bg-slate-950 rounded-2xl border border-slate-800 p-6 text-white relative overflow-hidden shadow-xl min-h-[460px] flex flex-col justify-between">
+          <div className="bg-slate-950 rounded-2xl border border-slate-800 p-6 text-white relative overflow-hidden shadow-xl min-h-[440px] flex flex-col justify-between">
             <div className="absolute inset-0 opacity-20 bg-[radial-gradient(#0d9488_1px,transparent_1px)] [background-size:24px_24px] pointer-events-none"></div>
 
-            {/* Top Overlay: Active Rep Status & Coords */}
+            {/* Top Overlay: Authoritative Employee & Coords */}
             <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 bg-slate-900/90 backdrop-blur-md p-3 rounded-xl border border-slate-800">
               <div className="flex items-center gap-2 min-w-0">
                 <div
                   className={`w-3 h-3 rounded-full shrink-0 ${
-                    locationFreshness === 'LIVE'
+                    fleetStatus === 'ACTIVE'
                       ? 'bg-emerald-500 animate-pulse'
-                      : locationFreshness === 'LAST_KNOWN'
+                      : fleetStatus === 'STALE' || fleetStatus === 'ATTENDANCE_FALLBACK'
                       ? 'bg-amber-400'
+                      : fleetStatus === 'ERROR'
+                      ? 'bg-rose-500'
                       : 'bg-slate-500'
                   }`}
                 ></div>
-                <span className="text-xs font-bold text-slate-200 truncate">{displayRepName}</span>
-                <span className="text-[11px] text-slate-400 truncate">({displayTerritory})</span>
+                <span className="text-xs font-bold text-slate-200 truncate">
+                  {displayRepName}
+                  {displayRepCode ? ` (${displayRepCode})` : ''}
+                </span>
+                <span className="text-[11px] text-slate-400 truncate">· {displayTerritory}</span>
               </div>
+
               <div className="flex items-center gap-3 text-xs font-mono flex-wrap">
-                {hasCoordinates ? (
+                {displayLat !== null && displayLng !== null ? (
                   <span className="text-teal-400 font-semibold flex items-center gap-1">
                     <MapPin className="w-3.5 h-3.5" />
-                    {displayLat.toFixed(4)}° N, {displayLng.toFixed(4)}° E
+                    {displayLat.toFixed(5)}°, {displayLng.toFixed(5)}°
                   </span>
                 ) : (
-                  <span className="text-slate-400 font-semibold">Location unavailable / Offline</span>
+                  <span className="text-slate-400 font-semibold">Location unavailable</span>
                 )}
-                <span className="text-slate-400">{timeStr}</span>
                 {batteryVal !== null && batteryVal !== undefined && (
                   <span className="text-emerald-400 bg-emerald-950/80 px-2 py-0.5 rounded border border-emerald-800 flex items-center gap-1">
                     <Battery className="w-3 h-3" /> {batteryVal}%
@@ -266,98 +462,82 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
               </div>
             </div>
 
-            {/* Middle Map Visualizer */}
+            {/* Central Employee Telemetry Card */}
             <div className="relative z-10 my-auto py-6">
-              {showGeofenceCircles && doctors.length > 0 && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4 max-w-xl mx-auto">
-                  {doctors.slice(0, 2).map((doc) => {
-                    const isRepAtThisDoc = currentLog?.nearbyDoctorId === doc.id && currentLog?.isWithinDoctorGeofence;
-                    return (
-                      <div
-                        key={doc.id}
-                        className={`p-2.5 rounded-xl border text-xs transition-all ${
-                          isRepAtThisDoc
-                            ? 'bg-emerald-950/80 border-emerald-500 shadow-lg shadow-emerald-500/20'
-                            : 'bg-slate-900/70 border-slate-800'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-slate-200 flex items-center gap-1.5 truncate">
-                            <Stethoscope className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-                            <span className="truncate">{doc.name}</span>
-                          </span>
-                          <span className="text-[10px] text-teal-400 font-mono shrink-0">{doc.geofenceRadiusMeters || 100}m</span>
-                        </div>
-                        <p className="text-[11px] text-slate-400 mt-1 truncate">{doc.clinicName}</p>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Central Rep Position Card */}
               <div className="max-w-md mx-auto bg-slate-900/95 border border-slate-700/80 rounded-2xl p-5 shadow-2xl backdrop-blur-md">
-                {loading ? (
+                {loading && liveTelemetry.length === 0 ? (
                   <p className="text-xs text-slate-400 text-center py-4">Loading live telemetry from Supabase...</p>
-                ) : !hasCoordinates ? (
+                ) : fleetStatus === 'ERROR' ? (
+                  <div className="text-center space-y-2 py-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-rose-400">
+                      Telemetry Unavailable
+                    </span>
+                    <h4 className="text-base font-bold text-white">Unable to retrieve cloud telemetry</h4>
+                    <p className="text-xs text-slate-400">{queryError}</p>
+                  </div>
+                ) : fleetStatus === 'OFFLINE' ? (
                   <div className="text-center space-y-2 py-2">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Telemetry Status • Offline / Unavailable
+                      ○ No active telemetry
                     </span>
                     <h4 className="text-base font-bold text-white">{displayRepName}</h4>
                     <p className="text-xs text-slate-400">
-                      No GPS telemetry or attendance coordinates recorded for this selection yet.
+                      No GPS telemetry recorded for this employee.
                     </p>
                   </div>
                 ) : (
                   <>
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-teal-400">
-                          {locationFreshness === 'LIVE' ? 'Live Telemetry' : 'Last Known Telemetry'} • {filteredLogs.length} Pings
+                        <span
+                          className={`text-[10px] font-bold uppercase tracking-wider ${
+                            fleetStatus === 'ACTIVE'
+                              ? 'text-emerald-400'
+                              : fleetStatus === 'ATTENDANCE_FALLBACK'
+                              ? 'text-amber-300'
+                              : 'text-amber-400'
+                          }`}
+                        >
+                          {fleetStatus === 'ACTIVE'
+                            ? '● Active GPS'
+                            : fleetStatus === 'STALE'
+                            ? '● Stale GPS'
+                            : '● Attendance Location (Fallback)'}
+                          {ageStr ? ` · ${ageStr}` : ''}
                         </span>
                         <h4 className="text-base font-bold text-white mt-0.5">{displayRepName}</h4>
                         <p className="text-xs text-slate-400 mt-0.5">
-                          Status:{' '}
+                          Attendance:{' '}
                           <strong className="text-teal-300">
-                            {matchedAttendance?.status || currentLog?.activityStatus || 'RECORDED'}
+                            {matchedAttendance?.status || 'No recent punch'}
                           </strong>
                         </p>
                       </div>
-                      <div className="text-right shrink-0">
-                        <span className="text-xs font-mono text-slate-300 bg-slate-800 px-2 py-1 rounded">
-                          Speed: {currentLog?.speedKmh ?? 0} km/h
-                        </span>
-                      </div>
+                      {hasValidTelemetryCoords && (
+                        <div className="text-right shrink-0">
+                          <span className="text-xs font-mono text-slate-300 bg-slate-800 px-2 py-1 rounded">
+                            Speed: {currentLog?.speedKmh ?? 0} km/h
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="mt-3 p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1.5">
                       <div className="text-slate-300 flex items-center gap-2">
                         <Navigation className="w-3.5 h-3.5 text-teal-400 shrink-0" />
                         <span>
-                          Coordinates: {displayLat.toFixed(5)}, {displayLng.toFixed(5)} ({displayTerritory})
+                          Lat: {displayLat!.toFixed(5)} · Lng: {displayLng!.toFixed(5)}
                         </span>
                       </div>
-                      {(() => {
-                        const rawTs = currentLog?.timestamp || matchedAttendance?.punch_in_timestamp;
-                        const parsedMs = rawTs ? new Date(rawTs).getTime() : NaN;
-                        const ageMin = Number.isFinite(parsedMs)
-                          ? Math.max(0, Math.round((Date.now() - parsedMs) / 60000))
-                          : null;
-                        const isStale = ageMin !== null && ageMin > 25;
-                        const acc = currentLog?.accuracyMeters ?? matchedAttendance?.accuracy_meters;
-                        return (
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 pt-1 border-t border-slate-800/80">
-                            <span>
-                              {acc ? `Accuracy: ±${Math.round(acc)}m` : 'Accuracy: --'} ·{' '}
-                              {rawTs ? `Captured: ${new Date(rawTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'Captured: --'}
-                            </span>
-                            <span className={`font-bold px-2 py-0.5 rounded ${isStale ? 'bg-amber-950 text-amber-300 border border-amber-700/60' : 'bg-teal-950 text-teal-300 border border-teal-700/50'}`}>
-                              {ageMin !== null ? (isStale ? `STALE (${ageMin}m ago)` : `${ageMin}m ago`) : 'Age: --'}
-                            </span>
-                          </div>
-                        );
-                      })()}
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 pt-1 border-t border-slate-800/80">
+                        <span>
+                          {hasValidTelemetryCoords ? 'Last GPS ping: ' : 'Attendance punch: '}
+                          <strong className="text-slate-200">{timeStr}</strong>
+                        </span>
+                        {hasValidTelemetryCoords && currentLog?.accuracyMeters ? (
+                          <span>Accuracy: ±{Math.round(currentLog.accuracyMeters)}m</span>
+                        ) : null}
+                      </div>
                     </div>
                   </>
                 )}
@@ -369,21 +549,21 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
               <div className="flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-teal-400"></span>
                 <span>
-                  Scope: <strong>{displayRepName}</strong>
+                  Scope: <strong>{selectedRepId === 'ALL' ? 'All Field Staff' : displayRepName}</strong>
                 </span>
               </div>
               <span className="font-mono text-teal-400">
-                {filteredLogs.length} Cloud Telemetry Pings
+                {queryError ? 'Telemetry unavailable' : `${totalTelemetryCount.toLocaleString()} Cloud Telemetry Pings`}
               </span>
             </div>
           </div>
 
           {/* Replay Controls Card */}
-          {filteredLogs.length > 0 && (
+          {liveTelemetry.length > 0 && (
             <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold text-slate-700">
-                  Route Timeline Scrubber ({currentIndex + 1} / {filteredLogs.length})
+                  Route Timeline Scrubber ({currentIndex + 1} / {liveTelemetry.length})
                 </span>
                 <span className="font-mono text-slate-500">{timeStr}</span>
               </div>
@@ -391,7 +571,7 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
               <input
                 type="range"
                 min={0}
-                max={Math.max(0, filteredLogs.length - 1)}
+                max={Math.max(0, liveTelemetry.length - 1)}
                 value={currentIndex}
                 onChange={(e) => setCurrentIndex(parseInt(e.target.value, 10))}
                 className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-teal-600"
@@ -440,7 +620,7 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
           )}
         </div>
 
-        {/* Right Column: Stopover Analytics & Doctor Meetings */}
+        {/* Right Column: Employee-Scoped Verified Doctor Stopovers */}
         <div className="space-y-4">
           <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
@@ -448,33 +628,35 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
                 <Building2 className="w-4 h-4 text-teal-600" />
                 Verified Doctor Stopovers
               </h3>
-              <Badge variant="success">Live Visits</Badge>
+              <Badge variant="success">
+                {resolvedUser ? resolvedUser.employeeCode || 'Scoped' : 'Scoped'}
+              </Badge>
             </div>
 
-            {recentStopovers.length === 0 ? (
-              <div className="py-8 text-center text-slate-400 text-xs">
-                No doctor visit stopovers logged yet.
+            {!resolvedUser ? (
+              <div className="py-8 text-center text-slate-500 text-xs">
+                Select an employee to view their verified doctor visits.
+              </div>
+            ) : employeeVisits.length === 0 ? (
+              <div className="py-8 text-center text-slate-500 text-xs">
+                No verified doctor visits for this employee.
               </div>
             ) : (
               <div className="space-y-3 max-h-[360px] overflow-y-auto pr-1">
-                {recentStopovers.map((item: any) => {
-                  const name = item.doctor_name || item.clientName || 'Doctor Visit';
-                  const time = item.timestamp
-                    ? new Date(item.timestamp).toLocaleString()
-                    : item.checkInTime || '';
-                  const verified = item.is_geofence_verified ?? item.isGeofenceVerified ?? false;
-                  return (
-                    <div key={item.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
-                      <div className="flex items-start justify-between gap-2">
-                        <h4 className="font-bold text-slate-900 truncate">{name}</h4>
-                        <span className="font-bold text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded text-[11px] shrink-0">
-                          {verified ? 'Verified' : 'Logged'}
-                        </span>
-                      </div>
-                      <p className="text-slate-500 text-[11px]">{time}</p>
+                {employeeVisits.slice(0, 10).map((v: any) => (
+                  <div key={v.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <h4 className="font-bold text-slate-900 truncate">{v.doctor_name || 'Doctor Visit'}</h4>
+                      <span className="font-bold text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded text-[11px] shrink-0">
+                        {v.is_geofence_verified ? 'Verified' : 'Logged'}
+                      </span>
                     </div>
-                  );
-                })}
+                    {v.clinic_name && (
+                      <p className="text-slate-600 text-[11px] truncate">{v.clinic_name}</p>
+                    )}
+                    <p className="text-slate-500 text-[11px]">{formatIST(v.timestamp)}</p>
+                  </div>
+                ))}
               </div>
             )}
           </div>
@@ -485,9 +667,13 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
               <span>Telemetry Data Source</span>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              {filteredLogs.length > 0
-                ? `Displaying ${filteredLogs.length} live GPS telemetry records from Supabase.`
-                : 'No live GPS telemetry records available for this filter.'}
+              {queryError
+                ? 'Telemetry unavailable due to authentication or database error.'
+                : liveTelemetry.length > 0
+                ? totalTelemetryCount > liveTelemetry.length
+                  ? `Displaying latest ${liveTelemetry.length} of ${totalTelemetryCount.toLocaleString()} live GPS telemetry records from Supabase.`
+                  : `Displaying ${liveTelemetry.length} live GPS telemetry records from Supabase.`
+                : 'No live GPS telemetry records available for this employee.'}
             </p>
           </div>
         </div>
