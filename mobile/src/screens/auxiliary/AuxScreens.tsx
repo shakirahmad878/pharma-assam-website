@@ -1219,6 +1219,7 @@ export const ExpensesScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
         const syncedItem: LocalExpenseItem = { ...claimPayload, syncStatus: 'SYNCED' };
         await upsertLocalExpenseStorage(syncedItem);
         setExpensesList(prev => mergeExpensesById([syncedItem], prev));
+        draftClaimIdRef.current = null;
         setAddModalVisible(false);
         Alert.alert('Expense Submitted', `Daily expense claim of ₹${computedTotal} has been saved.`);
       } else if (submitRes.isNetworkError) {
@@ -1229,6 +1230,7 @@ export const ExpensesScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
           const withoutCurrent = prev.filter(e => e.id !== pendingItem.id);
           return [pendingItem, ...withoutCurrent].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
         });
+        draftClaimIdRef.current = null;
         setAddModalVisible(false);
         Alert.alert(
           'Saved Offline',
@@ -1237,7 +1239,7 @@ export const ExpensesScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => 
       } else {
         Alert.alert(
           'Unable to Save Expense',
-          submitRes.error || 'Server rejected the expense claim. Please verify your inputs and try again.'
+          submitRes.userMessage || 'Server rejected the expense claim. Please verify your inputs and try again.'
         );
       }
     } finally {

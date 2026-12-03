@@ -2597,8 +2597,6 @@ export class SupabaseDbService {
           totalAmount: Number(e.total_amount),
           status: e.status,
           adminRemark: e.admin_remark,
-          receiptUrl: e.receipt_url || null,
-          receiptObjectKey: e.receipt_object_key || null,
         }));
       }
     } catch (err) {
@@ -2609,54 +2607,124 @@ export class SupabaseDbService {
 
   public static async submitExpenseWithResult(claim: any): Promise<{
     ok: boolean;
+    id?: string;
     isNetworkError: boolean;
     status?: number;
+    errorCategory?: 'SCHEMA_ERROR' | 'AUTH_ERROR' | 'NETWORK_ERROR' | 'VALIDATION_ERROR' | 'SERVER_ERROR';
     error?: string;
+    userMessage?: string;
   }> {
     if (!this.isConnected()) {
-      return { ok: false, isNetworkError: true, error: 'Supabase client is not connected (offline).' };
+      return {
+        ok: false,
+        isNetworkError: true,
+        errorCategory: 'NETWORK_ERROR',
+        error: 'Supabase client is not connected (offline).',
+        userMessage: 'No internet connection. Your expense will be saved locally for sync.',
+      };
     }
+    const expenseId = claim.id || `exp_${Date.now()}`;
+    const payload = {
+      id: expenseId,
+      employee_id: claim.employeeId,
+      employee_code: claim.employeeCode,
+      employee_name: claim.employeeName,
+      date: claim.date,
+      route: claim.route,
+      route_id: claim.routeId || null,
+      distance_km: claim.distanceKm || 0,
+      ta_amount: claim.taAmount || 0,
+      da_amount: claim.daAmount || 0,
+      hotel_amount: claim.hotelAmount || 0,
+      misc_amount: claim.miscAmount || 0,
+      total_amount: claim.totalAmount || 0,
+      status: claim.status || 'Pending',
+      admin_remark: claim.adminRemark || null,
+      created_at: claim.createdAt || new Date().toISOString(),
+    };
+
     try {
-      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/expenses`, {
-        method: 'POST',
-        headers: { ...(await this.getHeaders()), Prefer: 'resolution=merge-duplicates' },
-        body: JSON.stringify({
-          id: claim.id || `exp_${Date.now()}`,
-          employee_id: claim.employeeId,
-          employee_code: claim.employeeCode,
-          employee_name: claim.employeeName,
-          date: claim.date,
-          route: claim.route,
-          route_id: claim.routeId || null,
-          distance_km: claim.distanceKm || 0,
-          ta_amount: claim.taAmount || 0,
-          da_amount: claim.daAmount || 0,
-          hotel_amount: claim.hotelAmount || 0,
-          misc_amount: claim.miscAmount || 0,
-          total_amount: claim.totalAmount || 0,
-          status: claim.status || 'Pending',
-          admin_remark: claim.adminRemark || null,
-          receipt_url: claim.receiptUrl || claim.receipt_url || null,
-          receipt_object_key: claim.receiptObjectKey || claim.receipt_object_key || null,
-          created_at: claim.createdAt || new Date().toISOString(),
-        }),
-      });
-      if (res.ok) {
-        return { ok: true, isNetworkError: false, status: res.status };
+      const postExpense = async (headers: Record<string, string>) =>
+        await fetch(`${SUPABASE_CONFIG.url}/rest/v1/expenses`, {
+          method: 'POST',
+          headers: { ...headers, Prefer: 'resolution=ignore-duplicates' },
+          body: JSON.stringify(payload),
+        });
+
+      let headers = await this.getHeaders();
+      let res = await postExpense(headers);
+
+      if (res.status === 401) {
+        const refreshed = await AuthService.refreshSession();
+        if (refreshed) {
+          headers = {
+            ...headers,
+            Authorization: `Bearer ${refreshed}`,
+          };
+          res = await postExpense(headers);
+        }
       }
-      let errMsg = `Server rejected expense (HTTP ${res.status})`;
+
+      if (res.ok) {
+        return { ok: true, id: expenseId, isNetworkError: false, status: res.status };
+      }
+
+      let rawErr = `Server rejected expense (HTTP ${res.status})`;
       try {
         const errBody = await res.json();
-        if (errBody?.message) errMsg = errBody.message;
-        else if (errBody?.error) errMsg = errBody.error;
+        if (errBody?.message) rawErr = errBody.message;
+        else if (errBody?.error) rawErr = errBody.error;
       } catch {}
-      return { ok: false, isNetworkError: false, status: res.status, error: errMsg };
+
+      console.warn('[Supabase] submitExpenseWithResult HTTP error:', res.status, rawErr);
+
+      const isSchema = /schema cache|column .* does not exist/i.test(rawErr);
+      if (res.status === 401 || res.status === 403) {
+        return {
+          ok: false,
+          isNetworkError: false,
+          status: res.status,
+          errorCategory: 'AUTH_ERROR',
+          error: rawErr,
+          userMessage: 'Your session expired or lacks permission. Please sign in again and retry.',
+        };
+      }
+      if (isSchema) {
+        return {
+          ok: false,
+          isNetworkError: false,
+          status: res.status,
+          errorCategory: 'SCHEMA_ERROR',
+          error: rawErr,
+          userMessage: 'Unable to sync expense due to a server schema mismatch. Please update the app or contact support.',
+        };
+      }
+      if (res.status >= 500) {
+        return {
+          ok: false,
+          isNetworkError: false,
+          status: res.status,
+          errorCategory: 'SERVER_ERROR',
+          error: rawErr,
+          userMessage: 'Server is temporarily unavailable. Please try again in a moment.',
+        };
+      }
+      return {
+        ok: false,
+        isNetworkError: false,
+        status: res.status,
+        errorCategory: 'VALIDATION_ERROR',
+        error: rawErr,
+        userMessage: 'Please verify your expense details and try again.',
+      };
     } catch (err: any) {
       console.warn('[Supabase] submitExpense error:', err);
       return {
         ok: false,
         isNetworkError: true,
+        errorCategory: 'NETWORK_ERROR',
         error: err?.message || 'Network request failed while submitting expense.',
+        userMessage: 'Network error while saving expense. It can be saved offline and synced later.',
       };
     }
   }
