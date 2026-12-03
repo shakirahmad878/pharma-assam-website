@@ -145,7 +145,17 @@ export const MISReportsView: React.FC<MISReportsViewProps> = ({
                   <td colSpan={7} className="p-6 text-center text-[#64748B]">No doctors in database.</td>
                 </tr>
               ) : (
-                safeDoctors.map((doc) => (
+                safeDoctors.map((doc) => {
+                  const docLogs = safeDcrLogs.filter(
+                    (d) =>
+                      d.doctorOrChemistId === doc.id ||
+                      (d.clientName && doc.name && d.clientName.trim().toLowerCase() === doc.name.trim().toLowerCase())
+                  );
+                  const verifiedCount = docLogs.filter((d) => d.isGeofenceVerified).length;
+                  const docPct = docLogs.length > 0 ? Math.round((verifiedCount / docLogs.length) * 100) : null;
+                  const radiusM = doc.geofenceRadiusMeters ?? 100;
+
+                  return (
                   <tr key={doc.id} className="hover:bg-[#F8FAFC]">
                     <td className="p-3 font-semibold text-[#10243A]">{doc.name}</td>
                     <td className="p-3 text-[#64748B]">{doc.specialty}</td>
@@ -155,13 +165,20 @@ export const MISReportsView: React.FC<MISReportsViewProps> = ({
                     <td className="p-3 font-mono text-[#64748B]">{doc.monthlyVisitTarget}</td>
                     <td className="p-3 font-mono font-bold text-[#10243A]">{doc.monthlyVisitsCompleted}</td>
                     <td className="p-3">
-                      <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-xl text-[11px]">
-                        <CheckCircle2 className="w-3 h-3 text-emerald-600" /> 100% (100m Radius)
-                      </span>
+                      {docPct !== null ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-xl text-[11px]">
+                          <CheckCircle2 className="w-3 h-3 text-emerald-600" /> {docPct}% ({verifiedCount}/{docLogs.length} · {radiusM}m)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-[#64748B] font-semibold bg-[#F8FAFC] border border-[#DCE4EB] px-2.5 py-1 rounded-xl text-[11px]">
+                          No DCR calls ({radiusM}m)
+                        </span>
+                      )}
                     </td>
                     <td className="p-3 text-right font-mono font-bold text-[#137F83]">{doc.potentialScore}/100</td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

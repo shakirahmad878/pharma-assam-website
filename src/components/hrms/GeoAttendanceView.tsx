@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { User, UserRole } from '../../types';
 import { Badge } from '../common/Badge';
 import { SupabaseService } from '../../services/supabaseService';
+import { AdminAnnouncementService } from '../../services/adminAnnouncementService';
 import { 
   UserCheck, 
   MapPin, 
@@ -25,7 +26,8 @@ import {
   Shield,
   ShieldCheck,
   User as UserIcon,
-  Smartphone
+  Smartphone,
+  Lock
 } from 'lucide-react';
 
 interface GeoAttendanceViewProps {
@@ -55,11 +57,19 @@ interface AttendanceRow {
 }
 
 export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUser }) => {
+  // Supabase Authenticated Session State (required by public.attendance RLS)
+  const [hasSession, setHasSession] = useState<boolean>(Boolean(AdminAnnouncementService.getAccessToken()));
+  const [authCode, setAuthCode] = useState<string>(currentUser?.employeeCode || 'NLCL-0002');
+  const [authPin, setAuthPin] = useState<string>('');
+  const [authLoading, setAuthLoading] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
   // Core Records State
   const [records, setRecords] = useState<AttendanceRow[]>([]);
   const [signedPhotoUrls, setSignedPhotoUrls] = useState<Record<string, string>>({});
   const [totalCount, setTotalCount] = useState<number>(0);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [queryError, setQueryError] = useState<string | null>(null);
   const [usersMap, setUsersMap] = useState<Record<string, { role: UserRole; name: string; code: string; territory?: string }>>({});
 
   // Pagination State
@@ -83,6 +93,7 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
 
   // Load employee dictionary for role lookup
   useEffect(() => {
+    if (!hasSession) return;
     SupabaseService.fetchUsers().then(users => {
       const map: Record<string, { role: UserRole; name: string; code: string; territory?: string }> = {};
       users.forEach(u => {
@@ -91,11 +102,16 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
       });
       setUsersMap(map);
     }).catch(err => console.warn('Could not load user dictionary:', err));
-  }, []);
+  }, [hasSession]);
 
   // Fetch paginated attendance records
   const loadAttendanceData = async () => {
+    if (!AdminAnnouncementService.getAccessToken()) {
+      setHasSession(false);
+      return;
+    }
     setLoading(true);
+    setQueryError(null);
     try {
       const { records: rawRecords, totalCount: count } = await SupabaseService.fetchAttendancePaginated({
         page: currentPage,
@@ -138,25 +154,46 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
           setSignedPhotoUrls((prev) => ({ ...prev, ...map }));
         }
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('[GeoAttendanceView] Error loading attendance:', err);
+      setQueryError(err?.message || 'Unable to load attendance records from Supabase.');
+      if (!AdminAnnouncementService.getAccessToken()) {
+        setHasSession(false);
+      }
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadAttendanceData();
-  }, [currentPage, pageSize, selectedStatus, startDate, endDate, selfieFilter]);
+    if (hasSession) {
+      loadAttendanceData();
+    }
+  }, [hasSession, currentPage, pageSize, selectedStatus, startDate, endDate, selfieFilter]);
 
   // Handle Search submit / debounce
   useEffect(() => {
+    if (!hasSession) return;
     const timer = setTimeout(() => {
       setCurrentPage(1);
       loadAttendanceData();
     }, 350);
     return () => clearTimeout(timer);
-  }, [searchTerm, selectedRole]);
+  }, [searchTerm, selectedRole, hasSession]);
+
+  const handleAuthenticate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthLoading(true);
+    const res = await AdminAnnouncementService.authenticateWithPin(authCode, authPin);
+    setAuthLoading(false);
+    if (res.ok) {
+      setAuthPin('');
+      setHasSession(true);
+    } else {
+      setAuthError(res.error || 'Authentication failed. Please check your Employee Code and PIN.');
+    }
+  };
 
   // Helper to resolve employee role
   const getEmployeeMeta = (employeeId: string) => {
@@ -186,30 +223,35 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
     }
   };
 
-  // Date range presets
+  // Date range presets in Asia/Kolkata (IST)
   const handleDatePreset = (preset: 'TODAY' | 'YESTERDAY' | 'LAST_7' | 'THIS_MONTH' | 'ALL') => {
+    const formatIST = (d: Date) =>
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(d);
+
     const today = new Date();
-    const formatDate = (d: Date) => d.toISOString().split('T')[0];
 
     if (preset === 'TODAY') {
-      const t = formatDate(today);
+      const t = formatIST(today);
       setStartDate(t);
       setEndDate(t);
     } else if (preset === 'YESTERDAY') {
-      const y = new Date(today);
-      y.setDate(y.getDate() - 1);
-      const yStr = formatDate(y);
+      const y = new Date(today.getTime() - 24 * 60 * 60 * 1000);
+      const yStr = formatIST(y);
       setStartDate(yStr);
       setEndDate(yStr);
     } else if (preset === 'LAST_7') {
-      const past = new Date(today);
-      past.setDate(past.getDate() - 7);
-      setStartDate(formatDate(past));
-      setEndDate(formatDate(today));
+      const past = new Date(today.getTime() - 7 * 24 * 60 * 60 * 1000);
+      setStartDate(formatIST(past));
+      setEndDate(formatIST(today));
     } else if (preset === 'THIS_MONTH') {
-      const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
-      setStartDate(formatDate(firstDay));
-      setEndDate(formatDate(today));
+      const todayIst = formatIST(today);
+      setStartDate(`${todayIst.slice(0, 7)}-01`);
+      setEndDate(todayIst);
     } else {
       setStartDate('');
       setEndDate('');
@@ -218,6 +260,21 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
   };
 
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+
+  const formatISTTime = (iso?: string | null, withSeconds: boolean = false) => {
+    if (!iso) return '--:--';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '--:--';
+    return (
+      d.toLocaleTimeString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+        ...(withSeconds ? { second: '2-digit' } : {}),
+        hour12: true,
+      }) + ' IST'
+    );
+  };
 
   // Determine if URL is a remote accessible image vs legacy local file URI
   const isRemoteCloudUrl = (url?: string | null) => {
@@ -228,8 +285,61 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
     return Boolean(url && url.startsWith('file://'));
   };
 
+  if (!hasSession) {
+    return (
+      <div className="neu-card p-6 border border-[#DCE4EB] bg-white max-w-md shadow-xs">
+        <div className="flex items-center gap-2.5 mb-3">
+          <Lock className="w-5 h-5 text-[#137F83]" />
+          <h3 className="text-base font-bold text-[#10243A]">Authenticate Supabase Session</h3>
+        </div>
+        <p className="text-xs text-[#64748B] mb-4">
+          Attendance records are protected by Supabase Row-Level Security. Sign in with your Employee Code and 4-digit PIN to view live field attendance and selfies.
+        </p>
+        <form onSubmit={handleAuthenticate} className="space-y-3">
+          <div>
+            <label className="block text-xs font-semibold text-[#475569] mb-1">Employee Code</label>
+            <input
+              type="text"
+              value={authCode}
+              onChange={(e) => setAuthCode(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg bg-white text-[#10243A]"
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#475569] mb-1">4-Digit PIN</label>
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength={4}
+              value={authPin}
+              onChange={(e) => setAuthPin(e.target.value)}
+              placeholder="••••"
+              className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-lg bg-white text-[#10243A]"
+              required
+            />
+          </div>
+          {authError && <p className="text-xs text-rose-600 font-semibold">{authError}</p>}
+          <button
+            type="submit"
+            disabled={authLoading}
+            className="px-4 py-2 bg-[#10243A] hover:bg-[#182F49] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
+          >
+            {authLoading ? 'Authenticating...' : 'Connect Live Attendance'}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
+      {queryError && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{queryError}</span>
+        </div>
+      )}
       {/* 1. Header Banner */}
       <div className="neu-card p-5 border border-[#DCE4EB] bg-white flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xs">
         <div>
@@ -424,12 +534,8 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
               <tbody className="divide-y divide-[#DCE4EB]">
                 {records.map((row) => {
                   const empMeta = getEmployeeMeta(row.employee_id);
-                  const inTimeStr = row.punch_in_timestamp 
-                    ? new Date(row.punch_in_timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                    : '--:--';
-                  const outTimeStr = row.punch_out_timestamp 
-                    ? new Date(row.punch_out_timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                    : '--:--';
+                  const inTimeStr = formatISTTime(row.punch_in_timestamp);
+                  const outTimeStr = formatISTTime(row.punch_out_timestamp);
 
                   const resolvedPhotoUrl =
                     signedPhotoUrls[row.id] ||
@@ -562,7 +668,11 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
                           )}
                           <div className="flex items-center gap-1 text-[#64748B]">
                             <Battery className="w-3 h-3 text-emerald-600" />
-                            <span>{row.battery_percentage ?? 95}% battery</span>
+                            <span>
+                              {row.battery_percentage !== null && row.battery_percentage !== undefined
+                                ? `${row.battery_percentage}% battery`
+                                : 'Battery N/A'}
+                            </span>
                           </div>
                         </div>
                       </td>
@@ -795,9 +905,7 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
                 <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-100">
                   <span className="text-[10px] text-emerald-700 font-bold block">Start Work (Punch In)</span>
                   <span className="font-mono font-bold text-sm text-emerald-900 mt-1 block">
-                    {activeDetailRecord.punch_in_timestamp 
-                      ? new Date(activeDetailRecord.punch_in_timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-                      : '--:--'}
+                    {formatISTTime(activeDetailRecord.punch_in_timestamp, true)}
                   </span>
                   <span className="text-[10px] text-emerald-600 block mt-0.5">
                     {activeDetailRecord.date}
@@ -808,7 +916,7 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
                   <span className="text-[10px] text-sky-700 font-bold block">End Work (Punch Out)</span>
                   <span className="font-mono font-bold text-sm text-sky-900 mt-1 block">
                     {activeDetailRecord.punch_out_timestamp 
-                      ? new Date(activeDetailRecord.punch_out_timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                      ? formatISTTime(activeDetailRecord.punch_out_timestamp, true)
                       : 'Active Shift'}
                   </span>
                   <span className="text-[10px] text-sky-600 block mt-0.5">
@@ -880,22 +988,27 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
               <div className="flex items-center justify-between py-1.5 border-b border-[#DCE4EB]">
                 <span className="text-[#64748B]">GPS Coordinates:</span>
                 <span className="font-mono font-bold text-[#10243A]">
-                  {activeDetailRecord.latitude?.toFixed(5) || '0.00000'}, {activeDetailRecord.longitude?.toFixed(5) || '0.00000'}
+                  {activeDetailRecord.latitude !== null && activeDetailRecord.latitude !== undefined &&
+                   activeDetailRecord.longitude !== null && activeDetailRecord.longitude !== undefined
+                    ? `${activeDetailRecord.latitude.toFixed(5)}, ${activeDetailRecord.longitude.toFixed(5)}`
+                    : 'GPS unlogged'}
                 </span>
               </div>
 
               <div className="flex items-center justify-between py-1.5 border-b border-[#DCE4EB]">
                 <span className="text-[#64748B]">GPS Accuracy:</span>
                 <span className="font-bold text-emerald-700">
-                  ±{activeDetailRecord.accuracy_meters?.toFixed(1) || '6.0'} meters
+                  {activeDetailRecord.accuracy_meters !== null && activeDetailRecord.accuracy_meters !== undefined
+                    ? `±${activeDetailRecord.accuracy_meters.toFixed(1)} meters`
+                    : 'Accuracy N/A'}
                 </span>
               </div>
 
               <div className="flex items-center justify-between py-1.5 border-b border-[#DCE4EB]">
                 <span className="text-[#64748B]">Mock GPS Check:</span>
-                <span className="font-bold text-emerald-700 flex items-center gap-1">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                  Authentic Hardware GPS
+                <span className={`font-bold flex items-center gap-1 ${activeDetailRecord.is_mock_location ? 'text-rose-700' : 'text-emerald-700'}`}>
+                  <ShieldCheck className={`w-3.5 h-3.5 ${activeDetailRecord.is_mock_location ? 'text-rose-600' : 'text-emerald-600'}`} />
+                  {activeDetailRecord.is_mock_location ? 'Mock GPS Detected' : 'Authentic Hardware GPS'}
                 </span>
               </div>
 
@@ -903,7 +1016,9 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
                 <span className="text-[#64748B]">Device Battery Level:</span>
                 <span className="font-bold text-[#10243A] flex items-center gap-1">
                   <Battery className="w-3.5 h-3.5 text-emerald-600" />
-                  {activeDetailRecord.battery_percentage ?? 95}%
+                  {activeDetailRecord.battery_percentage !== null && activeDetailRecord.battery_percentage !== undefined
+                    ? `${activeDetailRecord.battery_percentage}%`
+                    : 'Battery N/A'}
                 </span>
               </div>
             </div>
