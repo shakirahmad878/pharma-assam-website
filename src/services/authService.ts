@@ -90,6 +90,8 @@ export class AuthService {
       return { success: false, error: genericError };
     }
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
     try {
       const res = await fetch(`${SUPABASE_CONFIG.url}/functions/v1/nlcl-auth-login`, {
         method: 'POST',
@@ -102,7 +104,9 @@ export class AuthService {
           employeeCode,
           pin: cleanPin,
         }),
+        signal: controller.signal,
       });
+      clearTimeout(timeoutId);
 
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.access_token) {
@@ -142,6 +146,7 @@ export class AuthService {
       this.setCurrentUser(assembledUser);
       return { success: true, user: assembledUser };
     } catch {
+      clearTimeout(timeoutId);
       return { success: false, error: 'Unable to reach authentication server. Please try again.' };
     }
   }
