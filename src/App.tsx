@@ -13,6 +13,7 @@ import {
   TourPlanItem 
 } from './types';
 import { AuthService } from './services/authService';
+import { AdminAnnouncementService } from './services/adminAnnouncementService';
 import { StorageService } from './services/storageService';
 import { SupabaseService } from './services/supabaseService';
 import { TelemetryService } from './services/telemetryService';
@@ -128,9 +129,9 @@ export default function App() {
     return () => window.removeEventListener('hashchange', parseHash);
   }, []);
 
-  // Real-time Two-Way Sync with Google Cloud Firestore
+  // Real-time Two-Way Sync with Supabase (only when authenticated with a valid Supabase session)
   useEffect(() => {
-    if (!SupabaseService.isConnected()) return;
+    if (!currentUser || !SupabaseService.isConnected() || !AdminAnnouncementService.getAccessToken()) return;
 
     // 1. Subscribe to live Doctor updates from Cloud
     const unsubDoctors = SupabaseService.subscribeDoctors((cloudDocs) => {
@@ -195,26 +196,6 @@ export default function App() {
       }
     });
 
-    // Initial check: if cloud has no doctors, seed local baseline to cloud
-    SupabaseService.fetchDoctors().then((existingCloudDocs) => {
-      if (!existingCloudDocs || existingCloudDocs.length === 0) {
-        const localDocs = StorageService.getDoctors();
-        const localChems = StorageService.getChemists();
-        const localProds = StorageService.getProducts();
-        if (localDocs.length > 0 || localChems.length > 0) {
-          SupabaseService.syncAllLocalToCloud({
-            doctors: localDocs,
-            chemists: localChems,
-            products: localProds,
-            users: StorageService.getUsers(),
-            companies: StorageService.getCompanies(),
-            territories: StorageService.getTerritories(),
-            dcrLogs: StorageService.getDCRLogs(),
-          }).catch((err) => console.warn('[Firestore] Initial auto-seed error:', err));
-        }
-      }
-    });
-
     return () => {
       unsubDoctors();
       unsubChemists();
@@ -225,7 +206,7 @@ export default function App() {
       unsubTelemetry();
       unsubTourPlans();
     };
-  }, []);
+  }, [currentUser?.id]);
 
   const handleTabChange = (tab: NavTab) => {
     setActiveTab(tab);

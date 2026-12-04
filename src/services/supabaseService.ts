@@ -312,11 +312,15 @@ export class SupabaseService {
         updated_at: new Date().toISOString(),
       };
 
-      await fetch(`${SUPABASE_CONFIG.url}/rest/v1/doctors`, {
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/doctors`, {
         method: 'POST',
         headers: { ...this.getHeaders(), Prefer: 'resolution=merge-duplicates' },
         body: JSON.stringify(payload),
       });
+      if (!res.ok) {
+        if (res.status === 401) AdminAnnouncementService.clearSession();
+        throw new Error(`Unable to save doctor (HTTP ${res.status}).`);
+      }
     } catch (err) {
       console.warn('[SupabaseService] saveDoctor error:', err);
     }
@@ -470,11 +474,15 @@ export class SupabaseService {
         updated_at: new Date().toISOString(),
       };
 
-      await fetch(`${SUPABASE_CONFIG.url}/rest/v1/firms`, {
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/firms`, {
         method: 'POST',
         headers: { ...this.getHeaders(), Prefer: 'resolution=merge-duplicates' },
         body: JSON.stringify(payload),
       });
+      if (!res.ok) {
+        if (res.status === 401) AdminAnnouncementService.clearSession();
+        throw new Error(`Unable to save chemist (HTTP ${res.status}).`);
+      }
     } catch (err) {
       console.warn('[SupabaseService] saveChemist error:', err);
     }
@@ -1028,11 +1036,15 @@ export class SupabaseService {
         updated_at: new Date().toISOString(),
       };
 
-      await fetch(`${SUPABASE_CONFIG.url}/rest/v1/employees`, {
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/employees`, {
         method: 'POST',
         headers: { ...this.getHeaders(), Prefer: 'resolution=merge-duplicates' },
         body: JSON.stringify(payload),
       });
+      if (!res.ok) {
+        if (res.status === 401) AdminAnnouncementService.clearSession();
+        throw new Error(`Unable to save employee (HTTP ${res.status}).`);
+      }
     } catch (err) {
       console.warn('[SupabaseService] saveUser error:', err);
     }

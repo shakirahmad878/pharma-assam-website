@@ -399,9 +399,9 @@ export const UserAccessManager: React.FC<UserAccessManagerProps> = ({
                 return (
                   <tr key={user.id} className="hover:bg-[#F8FAFC] transition-colors">
                     {/* User info & Username */}
-                    <td className="py-3.5 px-4">
-                      <div className="flex items-center gap-3">
-                        <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold text-xs border ${
+                    <td className="py-2.5 px-2 max-w-[200px]">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-[11px] border shrink-0 ${
                           isDirector
                             ? 'bg-purple-50 text-purple-700 border-purple-200'
                             : isSuper 
@@ -414,28 +414,26 @@ export const UserAccessManager: React.FC<UserAccessManagerProps> = ({
                         }`}>
                           {user.name.split(' ').map(n => n[0]).join('').slice(0, 2)}
                         </div>
-                        <div>
-                          <div className="flex items-center gap-1.5 font-bold text-[#10243A]">
-                            <span>{user.name}</span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1 font-bold text-[#10243A]">
+                            <span className="truncate">{user.name}</span>
                             {isCurrent && (
-                              <span className="text-[10px] bg-teal-50 text-[#137F83] border border-teal-200 px-1.5 py-0.2 rounded font-bold">
+                              <span className="text-[9px] bg-teal-50 text-[#137F83] border border-teal-200 px-1 rounded font-bold shrink-0">
                                 (You)
                               </span>
                             )}
                           </div>
-                          <div className="flex items-center gap-2 text-[11px] text-[#64748B] mt-0.5">
-                            <span className="font-mono bg-[#F1F6F8] border border-[#DCE4EB] text-[#10243A] px-1.5 py-0.2 rounded font-semibold">
-                              user: {user.username || user.employeeCode}
+                          <div className="text-[10px] text-[#64748B] mt-0.5 truncate">
+                            <span className="font-mono bg-[#F1F6F8] border border-[#DCE4EB] text-[#10243A] px-1 rounded font-semibold">
+                              {user.username || user.employeeCode}
                             </span>
-                            <span>•</span>
-                            <span className="font-mono text-[#94A3B8]">pass: ••••</span>
                           </div>
                         </div>
                       </div>
                     </td>
 
                     {/* Role */}
-                    <td className="py-3.5 px-4">
+                    <td className="py-2.5 px-2">
                       {isDirector && (
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-purple-50 text-purple-700 border border-purple-200">
                           <Building2 className="w-3 h-3 text-purple-700" />
@@ -486,19 +484,19 @@ export const UserAccessManager: React.FC<UserAccessManagerProps> = ({
                     </td>
 
                     {/* Company & Territory */}
-                    <td className="py-3.5 px-4">
-                      <div className="font-semibold text-[#10243A] truncate max-w-[180px]">
-                        New Life Care Laboratories Pvt. Ltd.
+                    <td className="py-2.5 px-2 hidden xl:table-cell max-w-[150px]">
+                      <div className="font-semibold text-[#10243A] truncate">
+                        NLCL
                       </div>
-                      <div className="text-[11px] text-[#64748B] flex items-center gap-1 mt-0.5">
+                      <div className="text-[10px] text-[#64748B] flex items-center gap-1 mt-0.5">
                         <MapPin className="w-3 h-3 text-[#18A6A6] shrink-0" />
                         <span className="truncate">{user.territoryName}</span>
                       </div>
                     </td>
 
                     {/* Permissions summary */}
-                    <td className="py-3.5 px-4">
-                      <div className="flex flex-wrap gap-1.5 max-w-[200px]">
+                    <td className="py-2.5 px-2 hidden lg:table-cell max-w-[150px]">
+                      <div className="flex flex-wrap gap-1">
                         {isSuper || isCompAdmin ? (
                           <span className="text-[10px] px-2 py-0.5 rounded-md font-bold bg-teal-50 text-[#137F83] border border-teal-200">
                             Full DB & Management
@@ -526,11 +524,11 @@ export const UserAccessManager: React.FC<UserAccessManagerProps> = ({
                     </td>
 
                     {/* Status */}
-                    <td className="py-3.5 px-4 text-center">
+                    <td className="py-2.5 px-2 text-center whitespace-nowrap">
                       <button
                         onClick={() => handleToggleActiveStatus(user)}
                         disabled={isSuper && !isSuperAdmin}
-                        className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold transition-all cursor-pointer ${
+                        className={`text-[10px] px-2 py-0.5 rounded-full font-bold transition-all cursor-pointer ${
                           user.isActive
                             ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
                             : 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
@@ -541,8 +539,8 @@ export const UserAccessManager: React.FC<UserAccessManagerProps> = ({
                     </td>
 
                     {/* Actions */}
-                    <td className="py-3.5 px-4 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
+                    <td className="py-2.5 px-2 text-right whitespace-nowrap">
+                      <div className="flex items-center justify-end gap-1">
                         {/* Reset Password Button */}
                         {(isSuperAdmin || (isAdmin && !isSuper)) && (
                           <button
