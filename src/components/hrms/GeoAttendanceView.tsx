@@ -113,24 +113,30 @@ export const GeoAttendanceView: React.FC<GeoAttendanceViewProps> = ({ currentUse
     setLoading(true);
     setQueryError(null);
     try {
+      let roleEmployeeIds: string[] | undefined;
+      if (selectedRole !== 'ALL') {
+        const matched = new Set<string>();
+        Object.entries(usersMap).forEach(([key, meta]) => {
+          if (meta.role === selectedRole) {
+            matched.add(key);
+            if (meta.code) matched.add(meta.code);
+          }
+        });
+        roleEmployeeIds = Array.from(matched);
+      }
+
       const { records: rawRecords, totalCount: count } = await SupabaseService.fetchAttendancePaginated({
         page: currentPage,
         pageSize: pageSize,
         search: searchTerm.trim() || undefined,
+        employeeIds: roleEmployeeIds,
         status: selectedStatus !== 'ALL' ? selectedStatus : undefined,
         startDate: startDate || undefined,
         endDate: endDate || undefined,
         selfieFilter: selfieFilter,
       });
 
-      // Filter by role if role filter applied
-      let filtered = rawRecords as AttendanceRow[];
-      if (selectedRole !== 'ALL') {
-        filtered = filtered.filter(rec => {
-          const emp = usersMap[rec.employee_id] || usersMap[rec.employee_id.replace(/^usr-/, '').toUpperCase()];
-          return emp ? emp.role === selectedRole : false;
-        });
-      }
+      const filtered = rawRecords as AttendanceRow[];
 
       setRecords(filtered);
       setTotalCount(count);

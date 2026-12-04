@@ -688,12 +688,16 @@ export class SupabaseService {
     pageSize?: number;
     search?: string;
     role?: string;
+    employeeIds?: string[];
     status?: string;
     startDate?: string;
     endDate?: string;
     selfieFilter?: 'ALL' | 'HAS_SELFIE' | 'NO_SELFIE';
   }): Promise<{ records: any[]; totalCount: number }> {
     if (!this.isConnected()) return { records: [], totalCount: 0 };
+    if (Array.isArray(options.employeeIds) && options.employeeIds.length === 0) {
+      return { records: [], totalCount: 0 };
+    }
     try {
       const page = options.page || 1;
       const pageSize = options.pageSize || 20;
@@ -701,6 +705,10 @@ export class SupabaseService {
 
       let query = `${SUPABASE_CONFIG.url}/rest/v1/attendance?order=date.desc,created_at.desc&limit=${pageSize}&offset=${offset}`;
 
+      if (Array.isArray(options.employeeIds) && options.employeeIds.length > 0) {
+        const inList = options.employeeIds.map((id) => encodeURIComponent(id)).join(',');
+        query += `&employee_id=in.(${inList})`;
+      }
       if (options.status && options.status !== 'ALL') {
         query += `&status=eq.${encodeURIComponent(options.status)}`;
       }
@@ -898,6 +906,62 @@ export class SupabaseService {
     } catch (err) {
       console.warn('[SupabaseService] fetchVisitsPaginated error:', err);
       return { records: [], totalCount: 0 };
+    }
+  }
+
+  public static async fetchVisitsSummary(options: {
+    employeeId?: string;
+    customerType?: string;
+    status?: string;
+    startDate?: string;
+    endDate?: string;
+    search?: string;
+  } = {}): Promise<{ total: number; doctorCalls: number; chemistCalls: number; verifiedCount: number; totalPob: number }> {
+    if (!this.isConnected()) {
+      return { total: 0, doctorCalls: 0, chemistCalls: 0, verifiedCount: 0, totalPob: 0 };
+    }
+    try {
+      const queryParts: string[] = ['select=customer_type,chemist_id,is_geofence_verified,pob_amount'];
+      if (options.employeeId && options.employeeId !== 'ALL') {
+        queryParts.push(`employee_id=eq.${encodeURIComponent(options.employeeId)}`);
+      }
+      if (options.customerType && options.customerType !== 'ALL') {
+        queryParts.push(`customer_type=eq.${encodeURIComponent(options.customerType)}`);
+      }
+      if (options.status && options.status !== 'ALL') {
+        queryParts.push(`status=eq.${encodeURIComponent(options.status)}`);
+      }
+      if (options.startDate) queryParts.push(`visit_date=gte.${options.startDate}`);
+      if (options.endDate) queryParts.push(`visit_date=lte.${options.endDate}`);
+      if (options.search && options.search.trim()) {
+        const s = encodeURIComponent(`*${options.search.trim()}*`);
+        queryParts.push(`or=(doctor_name.ilike.${s},chemist_name.ilike.${s},employee_name.ilike.${s})`);
+      }
+
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/visits?${queryParts.join('&')}`, {
+        method: 'GET',
+        headers: this.getHeaders(),
+      });
+      if (!res.ok) {
+        return { total: 0, doctorCalls: 0, chemistCalls: 0, verifiedCount: 0, totalPob: 0 };
+      }
+      const rows = await res.json();
+      if (!Array.isArray(rows)) {
+        return { total: 0, doctorCalls: 0, chemistCalls: 0, verifiedCount: 0, totalPob: 0 };
+      }
+      let doctorCalls = 0;
+      let chemistCalls = 0;
+      let verifiedCount = 0;
+      let totalPob = 0;
+      rows.forEach((v: any) => {
+        if (v.customer_type === 'CHEMIST' || v.chemist_id) chemistCalls++;
+        else doctorCalls++;
+        if (v.is_geofence_verified) verifiedCount++;
+        if (v.pob_amount) totalPob += Number(v.pob_amount) || 0;
+      });
+      return { total: rows.length, doctorCalls, chemistCalls, verifiedCount, totalPob };
+    } catch {
+      return { total: 0, doctorCalls: 0, chemistCalls: 0, verifiedCount: 0, totalPob: 0 };
     }
   }
 
@@ -1330,6 +1394,42 @@ export class SupabaseService {
   public static async fetchLocationTelemetry(limit: number = 100, employeeId?: string): Promise<LocationTelemetryPoint[]> {
     const { logs } = await this.fetchLocationTelemetryWithCount(limit, employeeId);
     return logs;
+  }
+
+  public static async fetchTodayTelemetryCountIST(): Promise<number | null> {
+    if (!this.isConnected() || !AdminAnnouncementService.getAccessToken()) return null;
+    try {
+      const todayIst = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date());
+      const startIso = `${todayIst}T00:00:00+05:30`;
+      const res = await fetch(
+        `${SUPABASE_CONFIG.url}/rest/v1/location_telemetry?select=id&recorded_at=gte.${encodeURIComponent(startIso)}&limit=1`,
+        {
+          method: 'GET',
+          headers: {
+            ...this.getHeaders(),
+            Prefer: 'count=exact',
+          },
+        }
+      );
+      if (!res.ok) return null;
+      const contentRange = res.headers.get('content-range');
+      if (contentRange) {
+        const parts = contentRange.split('/');
+        if (parts.length > 1 && parts[1] !== '*') {
+          const parsed = parseInt(parts[1], 10);
+          if (Number.isFinite(parsed)) return parsed;
+        }
+      }
+      const raw = await res.json();
+      return Array.isArray(raw) ? raw.length : 0;
+    } catch {
+      return null;
+    }
   }
 
   public static subscribeLocationTelemetry(onUpdate: (logs: LocationTelemetryPoint[]) => void): () => void {

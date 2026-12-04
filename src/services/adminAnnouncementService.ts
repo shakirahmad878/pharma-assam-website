@@ -55,6 +55,17 @@ export class AdminAnnouncementService {
     }
   }
 
+  static setSession(accessToken: string, expiresAt?: number | string | null): void {
+    try {
+      localStorage.setItem(ADMIN_TOKEN_KEY, accessToken);
+      if (expiresAt !== undefined && expiresAt !== null) {
+        localStorage.setItem(ADMIN_TOKEN_EXP_KEY, String(expiresAt));
+      } else {
+        localStorage.removeItem(ADMIN_TOKEN_EXP_KEY);
+      }
+    } catch {}
+  }
+
   static clearSession(): void {
     try {
       localStorage.removeItem(ADMIN_TOKEN_KEY);

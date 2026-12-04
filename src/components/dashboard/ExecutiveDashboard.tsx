@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { Doctor, Chemist, Product, LocationTelemetryPoint, DCRRecord, UserRole } from '../../types';
+import { SupabaseService } from '../../services/supabaseService';
 import { StatCard } from '../common/StatCard';
 import { Badge } from '../common/Badge';
 import { 
@@ -33,7 +34,21 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   userRole,
   onNavigateToTab,
 }) => {
-  const isAdmin = userRole === 'SUPER_ADMIN';
+  const isAdmin = userRole === 'SUPER_ADMIN' || userRole === 'ADMIN' || userRole === 'DIRECTOR' || userRole === 'REGIONAL_MANAGER';
+  const [todayTelemetryCount, setTodayTelemetryCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    let mounted = true;
+    SupabaseService.fetchTodayTelemetryCountIST()
+      .then((count) => {
+        if (mounted) setTodayTelemetryCount(count);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [isAdmin]);
 
   // Calculate coverage strictly from live doctor & DCR data
   const totalTargetVisits = doctors.reduce((acc, d) => acc + (d.monthlyVisitTarget || 0), 0);
@@ -91,8 +106,8 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         />
         <StatCard
           title="15-Min GPS Pings Today"
-          value={isAdmin ? telemetryLogs.length : 'Protected'}
-          subtitle={isAdmin ? 'Automated telemetry fixes' : 'Admin only telemetry'}
+          value={isAdmin ? (todayTelemetryCount !== null ? todayTelemetryCount : 'Unavailable') : 'Protected'}
+          subtitle={isAdmin ? 'Live IST today telemetry count' : 'Admin only telemetry'}
           icon={Radio}
           color="emerald"
         />
@@ -147,7 +162,10 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                       )}
                     </div>
                     <p className="text-[#64748B] mt-0.5">
-                      Visited by <strong className="text-[#10243A] font-semibold">{dcr.userName}</strong> • {dcr.checkInTime} to {dcr.checkOutTime}
+                      Visited by <strong className="text-[#10243A] font-semibold">{dcr.userName}</strong>
+                      {dcr.date ? ` • ${dcr.date}` : ''}
+                      {dcr.checkInTime ? ` • ${dcr.checkInTime}` : ''}
+                      {dcr.checkOutTime ? ` to ${dcr.checkOutTime}` : ''}
                     </p>
                     {dcr.doctorFeedback && (
                       <p className="text-[11px] text-[#137F83] mt-1 italic">
@@ -194,7 +212,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                     <div key={specialty} className="text-xs">
                       <div className="flex items-center justify-between mb-1.5">
                         <span className="font-medium text-[#10243A]">{specialty}</span>
-                        <span className="font-bold text-[#137F83]">{count} Clinics ({percent}%)</span>
+                        <span className="font-bold text-[#137F83]">{count} {count === 1 ? 'Clinic' : 'Clinics'} ({percent}%)</span>
                       </div>
                       <div className="w-full bg-[#E8EEF4] rounded-full h-2 overflow-hidden">
                         <div 

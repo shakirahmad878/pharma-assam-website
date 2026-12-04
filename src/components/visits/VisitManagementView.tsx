@@ -56,44 +56,64 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({ curren
     }).catch(() => {});
   }, []);
 
-  // Compute date range from preset
+  const [summaryStats, setSummaryStats] = useState<{
+    total: number;
+    doctorCalls: number;
+    chemistCalls: number;
+    verifiedCount: number;
+    totalPob: number;
+  } | null>(null);
+
+  // Compute date range from preset in Asia/Kolkata (IST)
   const { startDate, endDate } = useMemo(() => {
-    const today = new Date();
-    const todayStr = today.toISOString().split('T')[0];
+    const formatIST = (d: Date) =>
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(d);
+
+    const now = new Date();
+    const todayStr = formatIST(now);
 
     if (datePreset === 'TODAY') {
       return { startDate: todayStr, endDate: todayStr };
     }
     if (datePreset === 'YESTERDAY') {
-      const y = new Date();
-      y.setDate(y.getDate() - 1);
-      const yStr = y.toISOString().split('T')[0];
+      const yStr = formatIST(new Date(now.getTime() - 24 * 60 * 60 * 1000));
       return { startDate: yStr, endDate: yStr };
     }
     if (datePreset === 'WEEK') {
-      const w = new Date();
-      w.setDate(w.getDate() - 7);
-      return { startDate: w.toISOString().split('T')[0], endDate: todayStr };
+      const wStr = formatIST(new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000));
+      return { startDate: wStr, endDate: todayStr };
     }
     return { startDate: undefined, endDate: undefined };
   }, [datePreset]);
 
-  // Fetch paginated visits
+  // Fetch paginated visits + full filtered summary
   const loadVisits = async () => {
     setLoading(true);
     try {
-      const result = await SupabaseService.fetchVisitsPaginated({
-        page,
-        pageSize,
+      const filterOpts = {
         employeeId: employeeFilter,
         customerType: customerTypeFilter,
         status: statusFilter,
         startDate,
         endDate,
         search,
-      });
+      };
+      const [result, summary] = await Promise.all([
+        SupabaseService.fetchVisitsPaginated({
+          page,
+          pageSize,
+          ...filterOpts,
+        }),
+        SupabaseService.fetchVisitsSummary(filterOpts),
+      ]);
       setVisits(result.records || []);
       setTotalCount(result.totalCount || 0);
+      setSummaryStats(summary);
     } catch (err) {
       console.warn('[VisitManagementView] loadVisits error:', err);
     } finally {
@@ -111,37 +131,30 @@ export const VisitManagementView: React.FC<VisitManagementViewProps> = ({ curren
     loadVisits();
   };
 
-  // Metrics
+  // Metrics computed across complete filtered dataset
   const stats = useMemo(() => {
-    let doctorCalls = 0;
-    let chemistCalls = 0;
-    let verifiedCount = 0;
-    let totalPob = 0;
-
-    visits.forEach(v => {
-      if (v.customer_type === 'CHEMIST' || v.chemist_id) {
-        chemistCalls++;
-      } else {
-        doctorCalls++;
-      }
-      if (v.is_geofence_verified) {
-        verifiedCount++;
-      }
-      if (v.pob_amount) {
-        totalPob += Number(v.pob_amount) || 0;
-      }
-    });
-
-    const geofenceCompliance = visits.length > 0 ? Math.round((verifiedCount / visits.length) * 100) : 100;
-
+    if (summaryStats) {
+      const total = Math.max(totalCount, summaryStats.total);
+      const denom = summaryStats.total > 0 ? summaryStats.total : 1;
+      const geofenceCompliance = summaryStats.total > 0
+        ? Math.round((summaryStats.verifiedCount / denom) * 100)
+        : 0;
+      return {
+        total,
+        doctorCalls: summaryStats.doctorCalls,
+        chemistCalls: summaryStats.chemistCalls,
+        geofenceCompliance,
+        totalPob: summaryStats.totalPob,
+      };
+    }
     return {
       total: totalCount,
-      doctorCalls,
-      chemistCalls,
-      geofenceCompliance,
-      totalPob,
+      doctorCalls: 0,
+      chemistCalls: 0,
+      geofenceCompliance: 0,
+      totalPob: 0,
     };
-  }, [visits, totalCount]);
+  }, [summaryStats, totalCount]);
 
   const totalPages = Math.ceil(totalCount / pageSize) || 1;
 

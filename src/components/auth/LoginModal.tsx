@@ -33,34 +33,33 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
 
     if (!identifier.trim()) {
-      setErrorMessage('Please enter your Username or Employee ID.');
+      setErrorMessage('Please enter your Username or Employee Code.');
       return;
     }
 
     if (!password) {
-      setErrorMessage('Please enter your Password.');
+      setErrorMessage('Please enter your PIN.');
       return;
     }
 
     setIsLoading(true);
+    const result = await AuthService.loginWithServer(identifier, password, users);
+    setIsLoading(false);
 
-    setTimeout(() => {
-      const result = AuthService.login(identifier, password, users);
-      setIsLoading(false);
+    if (!result.success || !result.user) {
+      setErrorMessage(result.error || 'Invalid credentials. Please check your Username/Employee Code and PIN.');
+      return;
+    }
 
-      if (!result.success || !result.user) {
-        setErrorMessage(result.error || 'Authentication failed. Please verify credentials.');
-        return;
-      }
-
-      onLoginSuccess(result.user);
-      onClose();
-    }, 300);
+    setIdentifier('');
+    setPassword('');
+    onLoginSuccess(result.user);
+    onClose();
   };
 
   return (
@@ -120,7 +119,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             </div>
 
             <div>
-              <label className="block font-semibold text-[#1E293B] mb-1.5">Password</label>
+              <label className="block font-semibold text-[#1E293B] mb-1.5">PIN</label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none">
                   <Lock className="h-4 w-4 text-[#64748B]" />
@@ -128,7 +127,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
-                  placeholder="••••••••"
+                  autoComplete="new-password"
+                  placeholder="••••"
                   value={password}
                   onChange={(e) => {
                     setPassword(e.target.value);
@@ -156,49 +156,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             </button>
           </form>
 
-          {/* Quick select pills */}
-          <div className="pt-3 border-t border-[#DCE4EB]">
-            <p className="text-[11px] font-semibold text-[#64748B] mb-2">Quick Fill Accounts:</p>
-            <div className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setIdentifier('shakir878');
-                  setPassword('Shakir@2026');
-                  if (errorMessage) setErrorMessage('');
-                }}
-                className="bg-[#F5F8FA] hover:bg-[#E8EEF4] text-[#10243A] border border-[#DCE4EB] px-2.5 py-1 rounded-lg text-[10px] font-medium transition-colors cursor-pointer"
-              >
-                Super Admin (shakir878)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setIdentifier('bodrudsadiol');
-                  setPassword('Bodrud@2026');
-                  if (errorMessage) setErrorMessage('');
-                }}
-                className="bg-[#F5F8FA] hover:bg-[#E8EEF4] text-[#10243A] border border-[#DCE4EB] px-2.5 py-1 rounded-lg text-[10px] font-medium transition-colors cursor-pointer"
-              >
-                Manager (bodrudsadiol)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setIdentifier('pranjal');
-                  setPassword('password123');
-                  if (errorMessage) setErrorMessage('');
-                }}
-                className="bg-[#F5F8FA] hover:bg-[#E8EEF4] text-[#10243A] border border-[#DCE4EB] px-2.5 py-1 rounded-lg text-[10px] font-medium transition-colors cursor-pointer"
-              >
-                Field MR (pranjal)
-              </button>
-            </div>
-          </div>
-
           <div className="pt-2 flex items-center justify-center gap-1.5 text-[11px] text-[#64748B]">
             <ShieldCheck className="w-3.5 h-3.5 text-[#18A6A6]" />
-            <span>Encrypted Session Security</span>
+            <span>Server-Verified Supabase Session</span>
           </div>
         </div>
 

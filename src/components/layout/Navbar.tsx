@@ -86,17 +86,17 @@ export const Navbar: React.FC<NavbarProps> = ({
             href="https://nlcl.in/"
             target="_blank"
             rel="noopener noreferrer"
-            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#182F49] hover:bg-[#203D5E] border border-slate-700 text-slate-200 transition-all cursor-pointer"
+            className="hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#182F49] hover:bg-[#203D5E] border border-slate-700 text-slate-200 transition-all cursor-pointer shrink-0"
             title="Open Public Pharmaceutical Website in new tab"
           >
             <Globe className="w-3.5 h-3.5 text-[#18A6A6]" />
-            <span className="hidden sm:inline">Public Website</span>
+            <span>Public Website</span>
           </a>
 
           {/* Network Connectivity Status */}
           <button
             onClick={handleToggleOnline}
-            className={`flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer border ${
+            className={`flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer border shrink-0 ${
               isOnline 
                 ? 'bg-[#182F49] hover:bg-[#203D5E] text-slate-200 border-slate-700' 
                 : 'bg-amber-950/40 text-amber-300 border-amber-700/50 animate-pulse'
@@ -116,12 +116,12 @@ export const Navbar: React.FC<NavbarProps> = ({
           {onOpenDatabaseSync && (
             <button
               onClick={onOpenDatabaseSync}
-              className="hidden sm:flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-medium bg-[#182F49] hover:bg-[#203D5E] border border-slate-700 text-slate-200 transition-all cursor-pointer"
+              className="hidden lg:flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-medium bg-[#182F49] hover:bg-[#203D5E] border border-slate-700 text-slate-200 transition-all cursor-pointer shrink-0"
               title="Supabase Database Status & Sync"
             >
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
               <Database className="w-3.5 h-3.5 text-[#18A6A6]" />
-              <span className="hidden md:inline">DB Studio</span>
+              <span>DB Studio</span>
             </button>
           )}
 
@@ -129,20 +129,20 @@ export const Navbar: React.FC<NavbarProps> = ({
           {onOpenLogin && (
             <button
               onClick={onOpenLogin}
-              className="flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-medium bg-[#182F49] hover:bg-[#203D5E] border border-slate-700 text-slate-200 transition-all cursor-pointer"
+              className="flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-medium bg-[#182F49] hover:bg-[#203D5E] border border-slate-700 text-slate-200 transition-all cursor-pointer shrink-0"
               title="Switch User Account"
             >
               <LogIn className="w-3.5 h-3.5 text-[#18A6A6]" />
-              <span className="hidden sm:inline">Switch</span>
+              <span className="hidden lg:inline">Switch</span>
             </button>
           )}
 
           {/* User Profile & Sign Out */}
-          <div className="flex items-center gap-1.5 pl-1.5 sm:pl-2.5 border-l border-slate-700">
+          <div className="flex items-center gap-1.5 pl-1.5 sm:pl-2.5 border-l border-slate-700 shrink-0">
             <div className="text-right hidden xl:block">
               <span className="text-xs font-bold text-white block leading-tight">{currentUser.name}</span>
               <span className="text-[10px] text-[#18A6A6] leading-tight block font-medium">
-                {currentUser.role === 'SUPER_ADMIN' || currentUser.username === 'shakir878' || currentUser.employeeCode === 'NLCL-0002' || (currentUser.name && currentUser.name.toLowerCase().includes('shakir')) ? '👑 Super Admin' :
+                {currentUser.role === 'SUPER_ADMIN' ? '👑 Super Admin' :
                  currentUser.role === 'ADMIN' ? '🏢 Company Admin' :
                  currentUser.role === 'DIRECTOR' ? '🏢 Managing Director' :
                  currentUser.role === 'REGIONAL_MANAGER' ? '👔 Regional Sales Manager' :
@@ -164,7 +164,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 title="Sign Out"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                <span className="hidden md:inline text-xs font-medium">Sign Out</span>
+                <span className="hidden lg:inline text-xs font-medium">Sign Out</span>
               </button>
             )}
           </div>

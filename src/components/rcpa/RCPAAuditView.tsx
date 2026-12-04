@@ -187,9 +187,11 @@ export const RCPAAuditView: React.FC<RCPAAuditViewProps> = ({ doctors = [], chem
                     onChange={(e) => setSelectedDocId(e.target.value)}
                     className="w-full px-3 py-2 bg-white border border-[#DCE4EB] rounded-xl text-[#10243A] cursor-pointer focus:outline-none focus:border-[#18A6A6]"
                   >
-                    {safeDoctors.length === 0 ? <option value="">No doctors registered</option> : safeDoctors.map(d => (
-                      <option key={d.id} value={d.id}>{d.name}</option>
-                    ))}
+                    {safeDoctors.length === 0 ? <option value="">No doctors registered</option> : safeDoctors
+                      .filter((d, idx, arr) => arr.findIndex((x) => x.name?.trim().toLowerCase() === d.name?.trim().toLowerCase()) === idx)
+                      .map(d => (
+                        <option key={d.id} value={d.id}>{d.name}</option>
+                      ))}
                   </select>
                 </div>
                 <div>

@@ -222,9 +222,15 @@ export const ExpenseClaimsView: React.FC<ExpenseClaimsViewProps> = ({ currentUse
               </div>
 
               {claim.managerComments && (
-                <div className="text-xs bg-emerald-50 p-3 rounded-xl border border-emerald-200 text-emerald-800 flex items-center gap-2">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span><strong>Manager Approval:</strong> {claim.managerComments}</span>
+                <div className={`text-xs p-3 rounded-xl border flex items-center gap-2 ${
+                  claim.status === 'APPROVED'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                }`}>
+                  <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${claim.status === 'APPROVED' ? 'text-emerald-600' : 'text-slate-500'}`} />
+                  <span>
+                    <strong>{claim.status === 'APPROVED' ? 'Manager Approval:' : 'Manager Remark:'}</strong> {claim.managerComments}
+                  </span>
                 </div>
               )}
             </div>

@@ -105,10 +105,10 @@ export const POBOrderBooking: React.FC<POBOrderBookingProps> = ({
     <div className="space-y-6">
       
       {/* Header */}
-      <div className="neu-card p-5 border border-[#DCE4EB] bg-white flex items-center justify-between shadow-xs">
+      <div className="neu-card p-5 border border-[#DCE4EB] bg-white flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-xs">
         <div>
           <h2 className="text-xl font-bold text-[#10243A] flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-teal-50 border border-teal-200 text-[#137F83] flex items-center justify-center font-bold">
+            <div className="w-8 h-8 rounded-xl bg-teal-50 border border-teal-200 text-[#137F83] flex items-center justify-center font-bold shrink-0">
               <ShoppingCart className="w-4 h-4 text-[#137F83]" />
             </div>
             Product Order Booking (POB) Engine
@@ -120,7 +120,7 @@ export const POBOrderBooking: React.FC<POBOrderBookingProps> = ({
 
         <button
           onClick={() => setIsModalOpen(true)}
-          className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold cursor-pointer bg-[#10243A] hover:bg-[#182F49] text-white transition-all shadow-xs"
+          className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold cursor-pointer bg-[#10243A] hover:bg-[#182F49] text-white transition-all shadow-xs shrink-0 whitespace-nowrap"
         >
           <Plus className="w-4 h-4 stroke-[2.5]" />
           Book New Order
@@ -248,7 +248,10 @@ export const POBOrderBooking: React.FC<POBOrderBookingProps> = ({
                     className="w-full px-3 py-2 bg-white border border-[#DCE4EB] rounded-xl text-[#10243A] cursor-pointer focus:outline-none focus:border-[#18A6A6]"
                   >
                     {safeChemists.map(c => (
-                      <option key={c.id} value={c.id}>{c.shopName} ({c.name})</option>
+                      <option key={c.id} value={c.id}>
+                        {c.shopName}
+                        {c.name && c.name.trim().toLowerCase() !== c.shopName?.trim().toLowerCase() ? ` (${c.name})` : ''}
+                      </option>
                     ))}
                   </select>
                 )}

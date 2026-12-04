@@ -278,7 +278,9 @@ export const DCRView: React.FC<DCRViewProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3.5 rounded-xl bg-[#F5F8FA] border border-[#DCE4EB] text-xs">
                 <div>
                   <span className="text-[#64748B] block">Check-in / Check-out:</span>
-                  <span className="font-semibold text-[#10243A]">{dcr.checkInTime || '--'} – {dcr.checkOutTime || 'Active'}</span>
+                  <span className="font-semibold text-[#10243A]">
+                    {dcr.checkInTime || '--'}{dcr.checkOutTime ? ` – ${dcr.checkOutTime}` : ''}
+                  </span>
                 </div>
                 <div>
                   <span className="text-[#64748B] block">Samples Distributed:</span>

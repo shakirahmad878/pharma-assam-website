@@ -278,12 +278,13 @@ export default function App() {
 
   // Login handler
   const handleLoginSuccess = (user: User) => {
-    setCurrentUser(user);
-    AuthService.setCurrentUser(user);
+    const normalized = AuthService.normalizeUser(user);
+    setCurrentUser(normalized);
+    AuthService.setCurrentUser(normalized);
     const hash = window.location.hash.replace(/^#\/?/, '').toLowerCase();
-    if (hash && hash !== '') {
-      // keep requested tab from hash
-    } else if (user.role === 'SUPER_ADMIN' || user.role === 'ADMIN') {
+    if (hash && hash !== '' && AuthService.canAccessTab(activeTab, normalized)) {
+      // keep requested tab from hash if authorized
+    } else if (normalized.role === 'SUPER_ADMIN' || normalized.role === 'ADMIN') {
       setActiveTab('admin_portal');
       window.location.hash = 'admin';
     } else {
@@ -296,6 +297,12 @@ export default function App() {
   const handleLogout = () => {
     AuthService.logout();
     setCurrentUser(null);
+    setTelemetryLogs([]);
+    setDcrLogs([]);
+    setTourPlans([]);
+    setPlannedVisits([]);
+    setIsDatabaseSyncModalOpen(false);
+    setIsLoginModalOpen(false);
   };
 
   // Switch role handler for testing RBAC
@@ -618,7 +625,11 @@ export default function App() {
         onTriggerTelemetryPing={handleTriggerTelemetryPing}
         onOpenChangePassword={() => setIsChangePasswordModalOpen(true)}
         onOpenLogin={() => setIsLoginModalOpen(true)}
-        onOpenDatabaseSync={() => setIsDatabaseSyncModalOpen(true)}
+        onOpenDatabaseSync={
+          AuthService.canModifyDatabase(currentUser)
+            ? () => setIsDatabaseSyncModalOpen(true)
+            : undefined
+        }
         onLogout={handleLogout}
         onToggleMobileMenu={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
       />
@@ -638,6 +649,25 @@ export default function App() {
         {/* Dynamic Main Content Area */}
         <main className="flex-1 p-3.5 sm:p-5 md:p-6 overflow-y-auto max-w-full lg:max-w-5xl w-full min-w-0">
           <ErrorBoundary key={activeTab}>
+            {!AuthService.canAccessTab(activeTab, currentUser) ? (
+              <div className="bg-white rounded-2xl border border-rose-200 p-8 text-center max-w-xl mx-auto shadow-xs my-8 space-y-3">
+                <div className="w-14 h-14 bg-rose-50 rounded-full flex items-center justify-center mx-auto border border-rose-100 text-rose-600">
+                  <ShieldCheck className="w-7 h-7" />
+                </div>
+                <h3 className="text-lg font-bold text-[#10243A]">Access Restricted</h3>
+                <p className="text-xs text-[#64748B]">
+                  Your current role (<strong>{currentUser.role}</strong>) does not have permission to access this module.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => handleTabChange('dashboard')}
+                  className="px-4 py-2 rounded-xl bg-[#10243A] hover:bg-[#182F49] text-white text-xs font-bold cursor-pointer"
+                >
+                  Return to Overview
+                </button>
+              </div>
+            ) : (
+            <>
             {/* Admin Control Center Portal */}
             {activeTab === 'admin_portal' && (
             <AdminPortal
@@ -808,6 +838,8 @@ export default function App() {
               onSwitchUser={handleSwitchUser}
             />
           )}
+            </>
+            )}
           </ErrorBoundary>
         </main>
 
@@ -815,17 +847,19 @@ export default function App() {
 
       {/* Modern App-Like Mobile Bottom Navigation Bar (Visible on < lg screens) */}
       <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#DCE4EB] flex items-center justify-around py-2 px-1 shadow-lg safe-area-inset-bottom">
-        {/* Admin / Staff Tab */}
+        {/* Admin / Tour Plan Tab */}
         <button
-          onClick={() => handleTabChange(AuthService.canAccessAdminPortal(currentUser) ? 'admin_portal' : 'staff')}
+          onClick={() => handleTabChange(AuthService.canAccessTab('admin_portal', currentUser) ? 'admin_portal' : 'tour_plans')}
           className={`flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
-            activeTab === 'admin_portal' || activeTab === 'staff'
+            activeTab === 'admin_portal' || activeTab === 'staff' || activeTab === 'tour_plans'
               ? 'text-[#137F83] bg-teal-50 border border-teal-200 shadow-xs font-semibold'
               : 'text-[#64748B] hover:text-[#10243A]'
           }`}
         >
           <ShieldCheck className="w-5 h-5" />
-          <span className="text-[10px] font-medium mt-0.5">Admin</span>
+          <span className="text-[10px] font-medium mt-0.5">
+            {AuthService.canAccessTab('admin_portal', currentUser) ? 'Admin' : 'Tour Plan'}
+          </span>
         </button>
 
         {/* Doctors Tab */}
@@ -879,7 +913,7 @@ export default function App() {
 
       {/* Database Backup / Restore & Cross-Device Sync Modal */}
       <DatabaseSyncModal
-        isOpen={isDatabaseSyncModalOpen}
+        isOpen={isDatabaseSyncModalOpen && AuthService.canModifyDatabase(currentUser)}
         onClose={() => setIsDatabaseSyncModalOpen(false)}
         onDatabaseUpdated={handleDatabaseUpdated}
       />

@@ -1,5 +1,6 @@
 import React from 'react';
 import { UserRole } from '../../types';
+import { AuthService } from '../../services/authService';
 import { 
   LayoutDashboard, 
   MapPin, 
@@ -99,7 +100,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Navigation Items */}
       <div className="space-y-1">
         <p className="px-3 text-[10px] font-bold uppercase tracking-wider text-[#64748B] mb-2">Field SFA & Intelligence</p>
-        {menuItems.map((item) => {
+        {menuItems
+          .filter((item) => AuthService.canAccessTab(item.id, { role: userRole } as any))
+          .map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
           const isRestricted = (item.adminOnly && !isSuperAdmin) || ((item as any).restricted);

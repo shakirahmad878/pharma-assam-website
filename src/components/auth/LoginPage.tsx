@@ -16,32 +16,30 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, users, onO
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
     if (!identifier.trim()) {
-      setError('Please enter your Username or Employee ID.');
+      setError('Please enter your Username or Employee Code.');
       return;
     }
 
     if (!password) {
-      setError('Please enter your Password.');
+      setError('Please enter your PIN.');
       return;
     }
 
     setIsLoading(true);
+    const result = await AuthService.loginWithServer(identifier, password, users);
+    setIsLoading(false);
 
-    setTimeout(() => {
-      const result = AuthService.login(identifier, password, users);
-      setIsLoading(false);
-
-      if (result.success && result.user) {
-        onLoginSuccess(result.user);
-      } else {
-        setError(result.error || 'Authentication failed. Please check your credentials.');
-      }
-    }, 400);
+    if (result.success && result.user) {
+      setPassword('');
+      onLoginSuccess(result.user);
+    } else {
+      setError(result.error || 'Invalid credentials. Please check your Username/Employee Code and PIN.');
+    }
   };
 
   return (
@@ -80,7 +78,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, users, onO
           <div className="mb-6">
             <h3 className="text-base font-bold text-[#10243A]">Sign In to Your Workspace</h3>
             <p className="text-xs text-[#64748B] mt-0.5">
-              Enter your authorized credentials or select a quick-access role below
+              Enter your authorized credentials to continue
             </p>
           </div>
 
@@ -105,7 +103,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, users, onO
                   type="text"
                   required
                   autoFocus
-                  placeholder="e.g. shakir878 / bodrudsadiol / 0002"
+                  autoComplete="username"
+                  placeholder="Enter Employee Code or Username"
                   value={identifier}
                   onChange={(e) => {
                     setIdentifier(e.target.value);
@@ -120,7 +119,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, users, onO
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label className="block text-xs font-semibold text-[#1E293B]">
-                  Password
+                  PIN
                 </label>
               </div>
               <div className="relative">
@@ -130,7 +129,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, users, onO
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
-                  placeholder="••••••••"
+                  autoComplete="new-password"
+                  placeholder="••••"
                   value={password}
                   onChange={(e) => {
                     setPassword(e.target.value);

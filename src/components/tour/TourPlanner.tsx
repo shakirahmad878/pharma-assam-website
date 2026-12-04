@@ -247,7 +247,11 @@ export const TourPlanner: React.FC<TourPlannerProps> = ({
                   {safeDoctors.length === 0 ? (
                     <p className="text-xs text-[#64748B] p-2">No doctors available in directory.</p>
                   ) : (
-                    safeDoctors.map(doc => {
+                    safeDoctors
+                      .filter((doc, idx, arr) =>
+                        arr.findIndex((d) => d.name?.trim().toLowerCase() === doc.name?.trim().toLowerCase()) === idx
+                      )
+                      .map(doc => {
                       const isChecked = selectedDoctorIds.includes(doc.id);
                       return (
                         <label key={doc.id} className="flex items-center justify-between p-2 rounded-lg hover:bg-white cursor-pointer transition-colors border border-transparent hover:border-[#DCE4EB]">

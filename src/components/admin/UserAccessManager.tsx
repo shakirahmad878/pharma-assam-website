@@ -373,16 +373,16 @@ export const UserAccessManager: React.FC<UserAccessManagerProps> = ({
 
       {/* Users Table */}
       <div className="neu-card overflow-hidden border border-[#DCE4EB]">
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto w-full">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="bg-[#F1F6F8] border-b border-[#DCE4EB] text-[#64748B] font-semibold uppercase tracking-wider text-[11px]">
-                <th className="py-3.5 px-4">User & Credentials</th>
-                <th className="py-3.5 px-4">Role & Privilege</th>
-                <th className="py-3.5 px-4">Company & Territory</th>
-                <th className="py-3.5 px-4">Permissions</th>
-                <th className="py-3.5 px-4 text-center">Status</th>
-                <th className="py-3.5 px-4 text-right">Actions</th>
+              <tr className="bg-[#F1F6F8] border-b border-[#DCE4EB] text-[#64748B] font-semibold uppercase tracking-wider text-[10px]">
+                <th className="py-3 px-2.5">User & Credentials</th>
+                <th className="py-3 px-2.5">Role & Privilege</th>
+                <th className="py-3 px-2.5 hidden xl:table-cell">Company & Territory</th>
+                <th className="py-3 px-2.5 hidden lg:table-cell">Permissions</th>
+                <th className="py-3 px-2.5 text-center">Status</th>
+                <th className="py-3 px-2.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#DCE4EB] font-medium text-[#10243A]">

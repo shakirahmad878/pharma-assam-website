@@ -133,17 +133,20 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
     return () => clearInterval(interval);
   }, [hasSession, checkResult.success, loadFleetData]);
 
+  // Chronological order (oldest -> newest) for Play Route timeline scrubber
+  const orderedTelemetry = useMemo(() => [...liveTelemetry].reverse(), [liveTelemetry]);
+
   useEffect(() => {
-    setCurrentIndex(0);
+    setCurrentIndex(Math.max(0, orderedTelemetry.length - 1));
     setIsPlaying(false);
-  }, [liveTelemetry.length, selectedRepId]);
+  }, [orderedTelemetry.length, selectedRepId]);
 
   useEffect(() => {
     let timer: any;
-    if (isPlaying && liveTelemetry.length > 0) {
+    if (isPlaying && orderedTelemetry.length > 0) {
       timer = setInterval(() => {
         setCurrentIndex((prev) => {
-          if (prev >= liveTelemetry.length - 1) {
+          if (prev >= orderedTelemetry.length - 1) {
             setIsPlaying(false);
             return prev;
           }
@@ -152,7 +155,7 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
       }, 1800 / playbackSpeed);
     }
     return () => clearInterval(timer);
-  }, [isPlaying, playbackSpeed, liveTelemetry.length]);
+  }, [isPlaying, playbackSpeed, orderedTelemetry.length]);
 
   const handleAuthenticate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -173,8 +176,8 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
     [users, selectedRepId]
   );
 
-  // Latest telemetry point for current selection (index 0 = newest, ordered recorded_at DESC)
-  const currentLog = liveTelemetry[currentIndex] || null;
+  // Telemetry point at scrubber position (defaults to newest = orderedTelemetry.length - 1)
+  const currentLog = orderedTelemetry[currentIndex] || null;
 
   // Authoritative employee resolution: selected user OR owner of currentLog
   const resolvedUser = useMemo(() => {
@@ -374,7 +377,7 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
             </Badge>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Authenticated Supabase GPS telemetry (`location_telemetry`) and employee-scoped visit verification.
+            Authenticated Supabase GPS telemetry and employee-scoped visit verification.
           </p>
         </div>
 
@@ -580,7 +583,12 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
               <div className="flex items-center justify-between pt-1">
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => setIsPlaying(!isPlaying)}
+                    onClick={() => {
+                      if (!isPlaying && currentIndex >= orderedTelemetry.length - 1) {
+                        setCurrentIndex(0);
+                      }
+                      setIsPlaying(!isPlaying);
+                    }}
                     className="flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer"
                   >
                     {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -590,10 +598,10 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
                   <button
                     onClick={() => {
                       setIsPlaying(false);
-                      setCurrentIndex(0);
+                      setCurrentIndex(Math.max(0, orderedTelemetry.length - 1));
                     }}
                     className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
-                    title="Reset timeline"
+                    title="Jump to latest ping"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                   </button>

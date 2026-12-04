@@ -26,15 +26,26 @@ export const MISReportsView: React.FC<MISReportsViewProps> = ({
 
   const handleExportCSV = (reportTitle: string) => {
     const rows = [
-      ['Doctor Name', 'Specialty', 'Tier', 'Monthly Target', 'Completed', 'Geofence Radius (m)'],
-      ...safeDoctors.map((doc) => [
-        doc.name || '',
-        doc.specialty || '',
-        doc.tier || '',
-        String(doc.monthlyVisitTarget ?? 0),
-        String(doc.monthlyVisitsCompleted ?? 0),
-        String(doc.geofenceRadiusMeters ?? 100),
-      ]),
+      ['Doctor Name', 'Specialty', 'Tier', 'Monthly Target', 'DCR Logged', 'Geofence Verified', 'Target Coverage', 'Geofence Radius (m)'],
+      ...safeDoctors.map((doc) => {
+        const docLogs = safeDcrLogs.filter(
+          (d) =>
+            d.doctorOrChemistId === doc.id ||
+            (d.clientName && doc.name && d.clientName.trim().toLowerCase() === doc.name.trim().toLowerCase())
+        );
+        const verifiedCount = docLogs.filter((d) => d.isGeofenceVerified).length;
+        const targetCov = doc.monthlyVisitTarget > 0 ? `${Math.round((docLogs.length / doc.monthlyVisitTarget) * 100)}%` : 'No Target';
+        return [
+          doc.name || '',
+          doc.specialty || '',
+          doc.tier || '',
+          String(doc.monthlyVisitTarget ?? 0),
+          String(docLogs.length),
+          String(verifiedCount),
+          targetCov,
+          String(doc.geofenceRadiusMeters ?? 100),
+        ];
+      }),
     ];
     const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -42,8 +53,11 @@ export const MISReportsView: React.FC<MISReportsViewProps> = ({
     const a = document.createElement('a');
     a.href = url;
     a.download = `${reportTitle.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${new Date().toISOString().split('T')[0]}.csv`;
+    a.style.display = 'none';
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const totalPob = safeDcrLogs.reduce((acc, curr) => acc + (curr?.pobAmount || 0), 0);
@@ -134,9 +148,9 @@ export const MISReportsView: React.FC<MISReportsViewProps> = ({
                 <th className="p-3">Specialty</th>
                 <th className="p-3">Tier</th>
                 <th className="p-3">Monthly Target</th>
-                <th className="p-3">Completed</th>
+                <th className="p-3">Completed (DCR)</th>
                 <th className="p-3">Geofence Compliance</th>
-                <th className="p-3 text-right">Potential Score</th>
+                <th className="p-3 text-right">Target Coverage</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#DCE4EB]">
@@ -154,6 +168,10 @@ export const MISReportsView: React.FC<MISReportsViewProps> = ({
                   const verifiedCount = docLogs.filter((d) => d.isGeofenceVerified).length;
                   const docPct = docLogs.length > 0 ? Math.round((verifiedCount / docLogs.length) * 100) : null;
                   const radiusM = doc.geofenceRadiusMeters ?? 100;
+                  const targetCoverage =
+                    doc.monthlyVisitTarget > 0
+                      ? `${Math.round((docLogs.length / doc.monthlyVisitTarget) * 100)}%`
+                      : 'No Target';
 
                   return (
                   <tr key={doc.id} className="hover:bg-[#F8FAFC]">
@@ -163,7 +181,7 @@ export const MISReportsView: React.FC<MISReportsViewProps> = ({
                       <Badge variant={doc.tier === 'A_PLUS' ? 'purple' : 'primary'}>{doc.tier}</Badge>
                     </td>
                     <td className="p-3 font-mono text-[#64748B]">{doc.monthlyVisitTarget}</td>
-                    <td className="p-3 font-mono font-bold text-[#10243A]">{doc.monthlyVisitsCompleted}</td>
+                    <td className="p-3 font-mono font-bold text-[#10243A]">{docLogs.length}</td>
                     <td className="p-3">
                       {docPct !== null ? (
                         <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-xl text-[11px]">
@@ -175,7 +193,7 @@ export const MISReportsView: React.FC<MISReportsViewProps> = ({
                         </span>
                       )}
                     </td>
-                    <td className="p-3 text-right font-mono font-bold text-[#137F83]">{doc.potentialScore}/100</td>
+                    <td className="p-3 text-right font-mono font-bold text-[#137F83]">{targetCoverage}</td>
                   </tr>
                   );
                 })
